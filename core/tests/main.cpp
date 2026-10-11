@@ -485,7 +485,44 @@ static void ani_scenarios(const std::string& root, const pw::GameData& data) {
         pw::sample_movie(*b, 2, out);  // слои 1 и 3 (второй стартует с 3-го кадра), третий — первым
         CHECK(out.size() == 2 && out[0].rot > 0.f && out[1].sx < 1.f);
     }
-    std::printf("wa2: %d files, %d movies, %zu movieplayers\n", files, movies, lib.players().size());
+    // UI-раскладки: все из ui_list читаются, ролики кнопок и картинок есть в ani раскладки.
+    // В APK нет ending.xml, на который ссылается ending_ui (ending_resourcelist.xml).
+    int layouts = 0, items = 0, no_movie = 0;
+    std::vector<std::string> no_file;
+    for (auto& [name, d] : lib.uis()) {
+        auto l = lib.ui_layout(name);
+        if (!l) no_file.push_back(name);
+        if (!l) continue;
+        ++layouts;
+        auto a = lib.ani(d.ani);
+        CHECK(a != nullptr);
+        for (auto& it : l->items) {
+            ++items;
+            for (auto* m : {&it.idle, &it.selected, &it.movie})
+                if (!m->empty() && a && !a->movie(*m)) {
+                    std::printf("  ui %s/%s: нет ролика %s в %s\n", name.c_str(), it.name.c_str(), m->c_str(), d.ani.c_str());
+                    ++no_movie;
+                }
+        }
+        for (size_t i = 1; i < l->items.size(); ++i) CHECK(l->items[i - 1].depth >= l->items[i].depth);
+    }
+    CHECK(no_movie == 0);
+    std::sort(no_file.begin(), no_file.end());
+    CHECK(no_file == std::vector<std::string>({"ending_ui"}));
+    if (auto l = lib.ui_layout("ingame_bottom_ui")) {
+        const pw::UiItem* hold = nullptr;
+        for (auto& it : l->items)
+            if (it.name == "hold") hold = &it;
+        CHECK(hold && hold->kind == pw::UiItem::Button && hold->x == 135 && hold->y == 214 && hold->area[2] == 49 &&
+              hold->idle == "btn_hold" && hold->depth == -3);
+    }
+    for (const char* fn : {"default_font", "small_font"}) {
+        auto f = lib.font(fn);
+        CHECK(f && f->glyphs.size() == 95 && f->height > 0);
+    }
+    if (auto f = lib.font("default_font")) CHECK(f->height == 13 && f->glyphs[0][2] == 4 && f->glyphs[10][1] == 15);
+    std::printf("wa2: %d files, %d movies, %zu movieplayers; ui: %d layouts, %d items\n", files, movies,
+                lib.players().size(), layouts, items);
 }
 
 // Кампания за бота. Герой каждую стадию начинает с 1-го уровня (ObjectManager::Initialize удаляет его

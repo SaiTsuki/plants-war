@@ -16,6 +16,11 @@ var game := PWGame.new()
 var models := PWModels.new()
 var views := {}  # id -> {root, parts: [Node3D], players: [AnimationPlayer], anim, kind}
 var fx := preload("res://scripts/effects.gd").new()  # эффекты, снаряды, лучи (.wa2)
+const UiView := preload("res://scripts/ui_view.gd")
+var ui_top: UiView  # раскладки оригинала (UI/*.xml)
+var ui_bottom: UiView
+var ui_wave: UiView
+var paused := false
 var zoom := 0.22
 var cam_focus := Vector2.ZERO
 var follow_hero := true
@@ -62,6 +67,7 @@ func _ready() -> void:
 		var v: Dictionary = views.get(id, {})
 		return v.get("root") as Node3D if not v.is_empty() else null)
 	bars.draw.connect(_draw_bars)
+	_setup_ui()
 	_play_music("bgm.mp3", true)
 	var hero := _hero()
 	if hero:
@@ -86,7 +92,8 @@ func _fatal(msg: String) -> void:
 
 
 func _process(delta: float) -> void:
-	game.step(minf(delta, 0.1))
+	if not paused:
+		game.step(minf(delta, 0.1))
 	_sync(delta)
 	_handle_events()
 	_update_camera(delta)
@@ -185,7 +192,7 @@ func _handle_events() -> void:
 			"level_up":
 				_play_sound("effect_levelup")
 			"big_wave":
-				_announce(game.text("wave"))
+				_show_wave()
 				_play_sound("effect_warning")
 			"win":
 				_finish(true)
@@ -312,6 +319,14 @@ func _unit_at(screen: Vector2) -> int:
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
+		var hit := false
+		for ui: UiView in [ui_bottom, ui_top]:
+			if ui and (ui.press(event.position) if event.pressed else ui.release(event.position)):
+				hit = true
+				break
+		if hit or not event.pressed:
+			return
 	if event is InputEventMouseButton and event.pressed:
 		match event.button_index:
 			MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT:
@@ -342,6 +357,8 @@ func _unhandled_input(event: InputEvent) -> void:
 				game.train_hero(true)
 			KEY_J:
 				game.train_hero(false)
+			KEY_P:
+				paused = not paused
 			KEY_SPACE:
 				follow_hero = true
 			KEY_A:
@@ -376,10 +393,7 @@ func _update_hud() -> void:
 	var st := game.get_status()
 	var hero := _hero()
 	var lines := PackedStringArray()
-	if not hero.is_empty():
-		lines.append("%s  Lv %d   HP %d/%d   MP %d/%d   EXP %d/%d" % [
-			game.text("unit_name_%d" % hero_unit_id), hero.level, hero.hp, hero.max_hp,
-			hero.mp, hero.max_mp, st.hero_exp, st.hero_exp_next])
+	_update_ui(st, hero)
 	if float(st.get("hero_respawn", 0.0)) > 0.0:
 		lines.append("Возрождение через %.0f с" % st.hero_respawn)
 	if str(st.get("boss_name", "")) != "":
@@ -410,9 +424,80 @@ func _update_hud() -> void:
 		lines.append("Очки навыка: %d (Shift+1..4 — скилл, H — +10 HP, J — +5 MP)" % points)
 	if game.get_autoplay():
 		lines.append("АВТОБОЙ (A — выключить)")
+	if paused:
+		lines.append("ПАУЗА")
 	lines.append("Время %d:%02d   Стадо %d   Убито %d" % [
 		int(st.time) / 60, int(st.time) % 60, st.wave, st.kills])
 	info.text = "\n".join(lines)
+
+
+# --- Раскладки оригинала: ingame_top / ingame_bottom / wave ---
+
+func _setup_ui() -> void:
+	ui_top = _make_ui("ingame_top_ui")
+	ui_bottom = _make_ui("ingame_bottom_ui")
+	ui_wave = _make_ui("wave_ui")
+	if ui_wave:
+		ui_wave.visible = false
+	for ui in [ui_top, ui_bottom]:
+		if ui:
+			ui.pressed.connect(_on_ui_button)
+
+
+func _make_ui(layout: String) -> UiView:
+	var v := UiView.new()
+	if not v.setup(models, layout):
+		v.free()
+		return null
+	hud.add_child(v)
+	hud.move_child(v, bars.get_index() + 1)
+	return v
+
+
+func _on_ui_button(name: String) -> void:
+	for ui: UiView in [ui_top, ui_bottom]:
+		if ui and ui.by_name.has(name):
+			_play_sound(str(ui.by_name[name].get("sound", "")))
+	match name:
+		"player":
+			follow_hero = true
+		"pause":
+			paused = not paused
+
+
+## PlayScene::DrawMainUI: под рамкой gauge — подложка, HP, MP (59 px) и опыт (140 px), экран 320×480.
+func _update_ui(st: Dictionary, hero: Dictionary) -> void:
+	if ui_bottom == null:
+		return
+	var h := 480.0
+	ui_bottom.set_fill("0_back", Rect2(74, h - 37, 140, 27), Color(0.26, 0.26, 0.26))
+	var hp_w := 0.0
+	var mp_w := 0.0
+	var exp_w := 0.0
+	if not hero.is_empty():
+		hp_w = int(float(hero.hp) / maxf(1.0, float(hero.max_hp)) * 59.0 + 1.0) if int(hero.hp) > 0 else 0.0
+		mp_w = int(float(hero.mp) / maxf(1.0, float(hero.max_mp)) * 59.0 + 1.0) if int(hero.mp) > 0 else 0.0
+		exp_w = int(float(st.hero_exp) / maxf(1.0, float(st.hero_exp_next)) * 140.0)
+		ui_bottom.set_text("level_num", "LV %d" % hero.level)
+		ui_bottom.set_text("hp_num", "%d/%d" % [hero.hp, hero.max_hp])
+		ui_bottom.set_text("mp_num", "%d/%d" % [hero.mp, hero.max_mp])
+	ui_bottom.set_fill("1_hp", Rect2(74, h - 37, hp_w, 13), Color(0.96, 0.31, 0.29))
+	ui_bottom.set_fill("2_mp", Rect2(154, h - 37, mp_w, 13), Color(0, 0.45, 0.66))
+	ui_bottom.set_fill("3_exp", Rect2(74, h - 19, exp_w, 9), Color(0.96, 0.83, 0.45))
+	ui_bottom.show_item("camera_on", follow_hero)
+	# Текст над раскладкой — ниже верхней панели.
+	info.position.y = ui_bottom.ui_scale() * 60.0
+
+
+func _show_wave() -> void:
+	if ui_wave == null:
+		_announce(game.text("wave"))
+		return
+	ui_wave.visible = true
+	for n in ["bar", "warning"]:
+		ui_wave.set_movie(n, ui_wave.by_name[n].movie)
+		ui_wave.by_name[n].tick = 0
+	get_tree().create_timer(3.0).timeout.connect(func(): ui_wave.visible = false)
 
 
 func _draw_bars() -> void:

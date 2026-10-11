@@ -205,6 +205,18 @@ bool AniLibrary::load(const std::string& root) {
             }
             players_[d.name] = std::move(d);
         }
+        for (auto u : rl.child("ui_list").children("ui")) {
+            UiDef d;
+            d.name = u.attribute("name").as_string();
+            d.ani = u.attribute("ani").as_string();
+            d.font = u.attribute("font").as_string();
+            d.file = join(u.attribute("path").as_string(), u.attribute("src").as_string());
+            d.multi = std::string(u.attribute("multi").as_string()) == "true";
+            uis_[d.name] = std::move(d);
+        }
+        for (auto f : rl.child("font_list").children("font"))
+            font_files_[f.attribute("name").as_string()] = {join(f.attribute("path").as_string(), f.attribute("data").as_string()),
+                                                            join(f.attribute("path").as_string(), f.attribute("src").as_string())};
         for (auto e : rl.child("effect_list").children("effect")) {
             EffectNodeDef d;
             d.name = e.attribute("name").as_string();
@@ -250,6 +262,117 @@ int AniLibrary::player_length(const std::string& name) {
         if (auto a = ani(p.ani))
             if (auto* m = a->movie(p.movie)) len = std::max(len, m->length());
     return len;
+}
+
+bool load_ui(const std::string& path, UiLayout& out, std::string& err) {
+    pugi::xml_document doc;
+    if (auto r = doc.load_file(path.c_str()); !r) {
+        err = path + ": " + r.description();
+        return false;
+    }
+    auto ui = doc.child("ui");
+    auto pos = [](pugi::xml_node n, UiItem& it) {
+        std::istringstream ss(n.attribute("pos").as_string());
+        ss >> it.x >> it.y;
+        it.name = n.attribute("name").as_string();
+        it.depth = n.attribute("depth").as_int();
+        it.enable = std::string(n.attribute("enable").as_string("true")) != "false";
+    };
+    for (auto b : ui.child("buttonlist").children("button")) {
+        UiItem it;
+        it.kind = UiItem::Button;
+        pos(b, it);
+        std::istringstream ss(b.attribute("area").as_string());
+        ss >> it.area[0] >> it.area[1] >> it.area[2] >> it.area[3];
+        it.sound = b.attribute("sound").as_string();
+        it.idle = b.child("idle").attribute("movie").as_string();
+        it.idle_repeat = std::string(b.child("idle").attribute("repeat").as_string()) == "true";
+        it.selected = b.child("selected").attribute("movie").as_string();
+        it.selected_repeat = std::string(b.child("selected").attribute("repeat").as_string()) == "true";
+        out.items.push_back(std::move(it));
+    }
+    for (auto m : ui.child("imagelist").children("image")) {
+        UiItem it;
+        it.kind = UiItem::Image;
+        pos(m, it);
+        it.movie = m.attribute("movie").as_string();
+        it.repeat = std::string(m.attribute("repeat").as_string()) == "true";
+        out.items.push_back(std::move(it));
+    }
+    for (auto t : ui.child("textboxlist").children("textbox")) {
+        UiItem it;
+        it.kind = UiItem::Text;
+        pos(t, it);
+        it.system_font = std::string(t.attribute("system_font").as_string("true")) != "false";
+        it.bold = std::string(t.attribute("bold").as_string()) == "true";
+        it.multiline = std::string(t.attribute("multiline").as_string()) == "true";
+        it.size = t.attribute("size").as_int(10);
+        it.width = t.attribute("width").as_int();
+        std::istringstream ss(t.attribute("color").as_string("1 1 1 1"));
+        ss >> it.color[0] >> it.color[1] >> it.color[2] >> it.color[3];
+        it.align = t.attribute("align").as_string("left");
+        it.valign = t.attribute("valign").as_string("top");
+        it.text = t.attribute("default").as_string();
+        out.items.push_back(std::move(it));
+    }
+    std::stable_sort(out.items.begin(), out.items.end(), [](const UiItem& a, const UiItem& b) { return a.depth > b.depth; });
+    return true;
+}
+
+bool load_bitmap_font(const std::string& dat_path, BitmapFont& out, std::string& err) {
+    std::ifstream f(dat_path);
+    if (!f) {
+        err = dat_path + ": не открывается";
+        return false;
+    }
+    std::string line;
+    std::getline(f, line);
+    out.height = std::atoi(line.c_str());
+    std::getline(f, line);
+    out.spacing = std::atoi(line.c_str());
+    int y = 1;
+    while (std::getline(f, line)) {
+        std::istringstream ss(line);
+        int w, x = 1;
+        bool any = false;
+        while (ss >> w) {
+            out.glyphs.push_back({x, y, w, out.height});
+            x += w + 1;
+            any = true;
+        }
+        if (any) y += out.height + 1;
+    }
+    if (out.height <= 0 || out.glyphs.empty()) {
+        err = dat_path + ": пустой шрифт";
+        return false;
+    }
+    return true;
+}
+
+const UiDef* AniLibrary::ui(const std::string& name) const {
+    auto it = uis_.find(name);
+    return it == uis_.end() ? nullptr : &it->second;
+}
+
+std::shared_ptr<const UiLayout> AniLibrary::ui_layout(const std::string& name) {
+    if (auto it = layouts_.find(name); it != layouts_.end()) return it->second;
+    const UiDef* d = ui(name);
+    if (!d) return nullptr;
+    auto l = std::make_shared<UiLayout>();
+    if (!load_ui(root_ + "/" + d->file, *l, error_)) l.reset();
+    layouts_[name] = l;
+    return l;
+}
+
+std::shared_ptr<const BitmapFont> AniLibrary::font(const std::string& name) {
+    if (auto it = fonts_.find(name); it != fonts_.end()) return it->second;
+    auto f = font_files_.find(name);
+    if (f == font_files_.end()) return nullptr;
+    auto b = std::make_shared<BitmapFont>();
+    b->texture = f->second.second;
+    if (!load_bitmap_font(root_ + "/" + f->second.first, *b, error_)) b.reset();
+    fonts_[name] = b;
+    return b;
 }
 
 }  // namespace pw

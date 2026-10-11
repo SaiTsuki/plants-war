@@ -41,6 +41,13 @@ public:
     // Кадр: по 7 чисел на спрайт в порядке отрисовки — номер текстуры в textures, x, y (экранные оси,
     // Y вниз), масштаб x, y, поворот (° по часовой), прозрачность.
     PackedFloat32Array movie_frame(const String& player, int tick);
+    // Ролик ani напрямую (UI): {length, textures}; кадр — как movie_frame, номера текстур — в textures ani.
+    Dictionary ani_movie_info(const String& ani, const String& movie);
+    PackedFloat32Array ani_movie_frame(const String& ani, const String& movie, int tick);
+    // UI-раскладка из ui_list: {ani, font, items: [словарь элемента в порядке отрисовки]}; пусто — нет.
+    Dictionary ui_layout(const String& name);
+    // Растровый шрифт: {height, spacing, texture, glyphs: PackedInt32Array по 4 числа x y w h с пробела}.
+    Dictionary bitmap_font(const String& name);
     // Узел effect_list ресурсов: {type, active_time, create_time, radius, speed, texture, resource}.
     Dictionary effect_node(const String& name);
 

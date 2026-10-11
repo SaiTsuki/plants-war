@@ -89,6 +89,89 @@ PackedFloat32Array PWModels::movie_frame(const String& player, int tick) {
     return out;
 }
 
+Dictionary PWModels::ani_movie_info(const String& ani, const String& movie) {
+    Dictionary d;
+    auto a = ani_.ani(str(ani));
+    const pw::AniMovie* m = a ? a->movie(str(movie)) : nullptr;
+    if (!m) return d;
+    Array textures;
+    for (auto& t : a->textures) textures.push_back(texture_abs(root_ + "/" + a->dir + t));
+    d["length"] = m->length();
+    d["textures"] = textures;
+    return d;
+}
+
+PackedFloat32Array PWModels::ani_movie_frame(const String& ani, const String& movie, int tick) {
+    PackedFloat32Array out;
+    auto a = ani_.ani(str(ani));
+    const pw::AniMovie* m = a ? a->movie(str(movie)) : nullptr;
+    if (!m) return out;
+    std::vector<pw::MovieSprite> sprites;
+    pw::sample_movie(*m, tick, sprites);
+    for (auto& s : sprites) {
+        float v[7] = {float(s.tex), s.x, s.y, s.sx, s.sy, s.rot, s.alpha};
+        for (float x : v) out.push_back(x);
+    }
+    return out;
+}
+
+Dictionary PWModels::ui_layout(const String& name) {
+    Dictionary d;
+    const pw::UiDef* def = ani_.ui(str(name));
+    auto l = ani_.ui_layout(str(name));
+    if (!def || !l) return d;
+    auto gs = [](const std::string& x) { return String::utf8(x.c_str()); };
+    Array items;
+    for (auto& it : l->items) {
+        Dictionary e;
+        e["kind"] = it.kind == pw::UiItem::Button ? "button" : it.kind == pw::UiItem::Image ? "image" : "text";
+        e["name"] = gs(it.name);
+        e["pos"] = Vector2(it.x, it.y);
+        e["depth"] = it.depth;
+        e["enable"] = it.enable;
+        if (it.kind == pw::UiItem::Button) {
+            e["area"] = Rect2(float(it.area[0]), float(it.area[1]), float(it.area[2]), float(it.area[3]));
+            e["sound"] = gs(it.sound);
+            e["idle"] = gs(it.idle);
+            e["idle_repeat"] = it.idle_repeat;
+            e["selected"] = gs(it.selected);
+            e["selected_repeat"] = it.selected_repeat;
+        } else if (it.kind == pw::UiItem::Image) {
+            e["movie"] = gs(it.movie);
+            e["repeat"] = it.repeat;
+        } else {
+            e["system_font"] = it.system_font;
+            e["bold"] = it.bold;
+            e["multiline"] = it.multiline;
+            e["size"] = it.size;
+            e["width"] = it.width;
+            e["color"] = Color(it.color[0], it.color[1], it.color[2], it.color[3]);
+            e["align"] = gs(it.align);
+            e["valign"] = gs(it.valign);
+            e["text"] = gs(it.text);
+        }
+        items.push_back(e);
+    }
+    d["ani"] = gs(def->ani);
+    d["font"] = gs(def->font);
+    d["items"] = items;
+    return d;
+}
+
+Dictionary PWModels::bitmap_font(const String& name) {
+    Dictionary d;
+    auto f = ani_.font(str(name));
+    if (!f) return d;
+    PackedInt32Array glyphs;
+    for (auto& g : f->glyphs)
+        for (int v : g) glyphs.push_back(v);
+    d["height"] = f->height;
+    d["spacing"] = f->spacing;
+    d["texture"] = texture_abs(root_ + "/" + f->texture);
+    d["glyphs"] = glyphs;
+    return d;
+}
+
 Dictionary PWModels::effect_node(const String& name) {
     Dictionary d;
     const pw::EffectNodeDef* e = ani_.effect(str(name));
@@ -298,6 +381,10 @@ void PWModels::_bind_methods() {
     ClassDB::bind_method(D_METHOD("movie_frame", "player", "tick"), &PWModels::movie_frame);
     ClassDB::bind_method(D_METHOD("movie_players"), &PWModels::movie_players);
     ClassDB::bind_method(D_METHOD("effect_node", "name"), &PWModels::effect_node);
+    ClassDB::bind_method(D_METHOD("ani_movie_info", "ani", "movie"), &PWModels::ani_movie_info);
+    ClassDB::bind_method(D_METHOD("ani_movie_frame", "ani", "movie", "tick"), &PWModels::ani_movie_frame);
+    ClassDB::bind_method(D_METHOD("ui_layout", "name"), &PWModels::ui_layout);
+    ClassDB::bind_method(D_METHOD("bitmap_font", "name"), &PWModels::bitmap_font);
 }
 
 }  // namespace godot

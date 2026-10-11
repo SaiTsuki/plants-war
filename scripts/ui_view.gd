@@ -1,0 +1,246 @@
+extends Control
+## UI-раскладка оригинала (UI::LoadFromXML / DrawUI): кнопки, картинки-ролики .wa2, текстовые поля.
+## Координаты раскладки — от центра экрана 320×480 (портрет), Y вниз; масштаб — по высоте окна.
+## Под широкий экран (свободный параметр порта): раскладка остаётся цельной полосой 320 px по центру,
+## а по Y элемент дальше 120 px от центра держится за ближний край окна (верхняя и нижняя панели).
+
+signal pressed(name: String)
+
+const VW := 320.0
+const VH := 480.0
+const TICK_MS := 17.0
+
+var models: PWModels
+var ani := ""
+var items: Array = []
+var by_name := {}  # имя -> элемент
+var textures: Array = []
+var font := {}  # растровый шрифт раскладки
+var _bold_font: FontVariation
+var _down := ""  # нажатая кнопка
+
+
+func setup(m: PWModels, layout: String) -> bool:
+	models = m
+	var d: Dictionary = m.ui_layout(layout)
+	if d.is_empty():
+		return false
+	ani = d.ani
+	font = m.bitmap_font(d.font) if str(d.font) != "" else {}
+	for it in d.items:
+		var e: Dictionary = it.duplicate()
+		e["visible"] = bool(e.enable)
+		e["tick"] = 0
+		e["acc"] = 0.0
+		items.append(e)
+		by_name[e.name] = e
+	# Все ролики раскладки — из одного ani: текстуры общие.
+	for e in items:
+		var mv := _movie_of(e)
+		if mv != "":
+			var info: Dictionary = m.ani_movie_info(ani, mv)
+			if not info.is_empty():
+				textures = info.textures
+				break
+	_bold_font = FontVariation.new()
+	_bold_font.base_font = ThemeDB.fallback_font
+	_bold_font.variation_embolden = 0.8
+	set_anchors_preset(Control.PRESET_FULL_RECT)
+	mouse_filter = Control.MOUSE_FILTER_IGNORE  # нажатия разбирает сцена (press/release), раскладок несколько
+	return true
+
+
+func set_text(name: String, text: String) -> void:
+	if by_name.has(name):
+		by_name[name].text = text
+
+
+func show_item(name: String, on: bool) -> void:
+	if by_name.has(name):
+		by_name[name].visible = on
+
+
+## Сменить ролик картинки (UI::GetImageView()->SetMovie) и начать его сначала.
+func set_movie(name: String, movie: String) -> void:
+	if by_name.has(name):
+		var e: Dictionary = by_name[name]
+		if e.get("movie", "") != movie:
+			e.movie = movie
+			e.tick = 0
+
+
+func _movie_of(e: Dictionary) -> String:
+	match e.kind:
+		"button":
+			return e.selected if _down == e.name and str(e.selected) != "" else e.idle
+		"image":
+			return e.get("movie", "")
+	return ""
+
+
+func _repeat_of(e: Dictionary) -> bool:
+	if e.kind == "button":
+		return bool(e.selected_repeat) if _down == e.name else bool(e.idle_repeat)
+	return bool(e.get("repeat", false))
+
+
+func _process(delta: float) -> void:
+	for e in items:
+		if not e.visible or e.kind == "text":
+			continue
+		e.acc += delta * 1000.0
+		while e.acc >= TICK_MS:
+			e.acc -= TICK_MS
+			var len := int(models.ani_movie_info(ani, _movie_of(e)).get("length", 0)) if e.tick == 0 else int(e.get("len", 0))
+			e["len"] = len
+			if e.tick < len - 1:
+				e.tick += 1
+			elif _repeat_of(e):
+				e.tick = 0
+	queue_redraw()
+
+
+func ui_scale() -> float:
+	return size.y / VH
+
+
+## Точка раскладки -> экран.
+func to_screen(p: Vector2) -> Vector2:
+	var s := ui_scale()
+	var x := size.x * 0.5 + p.x * s
+	var y := size.y * 0.5 + p.y * s
+	if p.y < -120.0:
+		y = (p.y + VH * 0.5) * s
+	elif p.y > 120.0:
+		y = size.y - (VH * 0.5 - p.y) * s
+	return Vector2(x, y)
+
+
+## Прямоугольник, который код сцены рисует под раскладкой (DrawManager::FillRect в PlayScene::DrawMainUI);
+## r — в координатах экрана 320×480 от левого верхнего угла, как в оригинале.
+var fills := {}
+
+
+func set_fill(name: String, r: Rect2, color: Color) -> void:
+	fills[name] = {"rect": r, "color": color}
+
+
+func _draw() -> void:
+	var s := ui_scale()
+	for f in fills.values():
+		var r: Rect2 = f.rect
+		if r.size.x <= 0.0 or r.size.y <= 0.0:
+			continue
+		var p := to_screen(r.position - Vector2(VW, VH) * 0.5)
+		draw_rect(Rect2(p, r.size * s), f.color)
+	for e in items:
+		if not e.visible:
+			continue
+		var origin := to_screen(e.pos)
+		if e.kind == "text":
+			_draw_text(e, origin, s)
+		else:
+			var mv := _movie_of(e)
+			if mv != "":
+				_draw_movie(mv, int(e.tick), origin, s)
+	draw_set_transform(Vector2.ZERO)
+
+
+func _draw_movie(movie: String, tick: int, origin: Vector2, s: float) -> void:
+	var f: PackedFloat32Array = models.ani_movie_frame(ani, movie, tick)
+	for i in f.size() / 7:
+		var k := i * 7
+		var ti := int(f[k])
+		if ti >= textures.size() or textures[ti] == null:
+			continue
+		var tex: Texture2D = textures[ti]
+		draw_set_transform(origin + Vector2(f[k + 1], f[k + 2]) * s, deg_to_rad(f[k + 5]), Vector2(f[k + 3], f[k + 4]) * s)
+		draw_texture(tex, -tex.get_size() * 0.5, Color(1, 1, 1, clampf(f[k + 6], 0, 1)))
+
+
+func _draw_text(e: Dictionary, origin: Vector2, s: float) -> void:
+	var text: String = e.text
+	if text == "":
+		return
+	var col: Color = e.color
+	if bool(e.system_font) or font.is_empty():
+		var fnt: Font = _bold_font if bool(e.bold) else ThemeDB.fallback_font
+		var fs := maxi(1, int(round(float(e.size) * 1.25 * s)))
+		var sz := fnt.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, fs)
+		var at := _aligned(e, origin, sz)
+		draw_set_transform(Vector2.ZERO)
+		draw_string(fnt, at + Vector2(0, fnt.get_ascent(fs)), text, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, col)
+	else:
+		# JJ_Font::DrawText: глифы атласа, шаг — ширина + интервал.
+		var glyphs: PackedInt32Array = font.glyphs
+		var w := 0.0
+		for ch in text:
+			var gi := ch.unicode_at(0) - 32
+			if gi >= 0 and gi * 4 < glyphs.size():
+				w += glyphs[gi * 4 + 2] + int(font.spacing)
+		var sz := Vector2(w, float(font.height)) * s
+		var at := _aligned(e, origin, sz)
+		draw_set_transform(at, 0.0, Vector2(s, s))
+		var x := 0.0
+		for ch in text:
+			var gi := ch.unicode_at(0) - 32
+			if gi < 0 or gi * 4 >= glyphs.size():
+				continue
+			var r := Rect2(glyphs[gi * 4], glyphs[gi * 4 + 1], glyphs[gi * 4 + 2], glyphs[gi * 4 + 3])
+			draw_texture_rect_region(font.texture, Rect2(x, 0, r.size.x, r.size.y), r, col)
+			x += r.size.x + int(font.spacing)
+		draw_set_transform(Vector2.ZERO)
+
+
+func _aligned(e: Dictionary, origin: Vector2, sz: Vector2) -> Vector2:
+	var at := origin
+	match str(e.align):
+		"center":
+			at.x -= sz.x * 0.5
+		"right":
+			at.x -= sz.x
+	if str(e.valign) == "middle":
+		at.y -= sz.y * 0.5
+	return at
+
+
+## Button::CheckArea: прямоугольник с центром pos + area.xy, размер area.wh.
+func button_at(screen: Vector2) -> String:
+	var s := ui_scale()
+	for i in range(items.size() - 1, -1, -1):
+		var e: Dictionary = items[i]
+		if e.kind != "button" or not e.visible:
+			continue
+		var a: Rect2 = e.area
+		var c := to_screen(e.pos) + a.position * s
+		if absf(screen.x - c.x) <= a.size.x * 0.5 * s and absf(screen.y - c.y) <= a.size.y * 0.5 * s:
+			return e.name
+	return ""
+
+
+## Нажатие мыши: true, если попали в кнопку (событие съедено).
+func press(screen: Vector2) -> bool:
+	var b := button_at(screen)
+	if b == "":
+		return false
+	_set_down(b)
+	return true
+
+
+## Отпускание: кнопка срабатывает, если отпустили над ней же (Button::TouchEnd).
+func release(screen: Vector2) -> bool:
+	if _down == "":
+		return false
+	var was := _down
+	_set_down("")
+	if button_at(screen) == was:
+		pressed.emit(was)
+	return true
+
+
+func _set_down(b: String) -> void:
+	for n in [_down, b]:
+		if by_name.has(n):
+			by_name[n].tick = 0
+			by_name[n].acc = 0.0
+	_down = b

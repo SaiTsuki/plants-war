@@ -12,6 +12,7 @@
 
 #include "pw/model.hpp"
 
+#include <array>
 #include <map>
 #include <memory>
 #include <string>
@@ -81,6 +82,51 @@ struct EffectNodeDef {
     std::string resource;  // after_image, point_particle: movieplayer
 };
 
+// UI-раскладка (UI::LoadFromXML): кнопки, картинки, текстовые поля. Координаты — от центра экрана
+// 320×480 (портрет), Y вниз. Порядок — по убыванию depth (BaseUIItemSort): 0 снизу, отрицательные сверху.
+struct UiItem {
+    enum Kind { Button, Image, Text } kind = Image;
+    std::string name;
+    float x = 0, y = 0;
+    int depth = 0;
+    bool enable = true;
+    // Кнопка: область нажатия — прямоугольник с центром pos + (area[0], area[1]) и размером area[2] × area[3]
+    // (Button::CheckArea); ролики idle и selected из ani раскладки.
+    int area[4] = {0, 0, 0, 0};
+    std::string sound, idle, selected;
+    bool idle_repeat = false, selected_repeat = false;
+    // Картинка: ролик (может не быть — картинку задаёт код).
+    std::string movie;
+    bool repeat = false;
+    // Текст: system_font — системный шрифт размера size, иначе растровый шрифт раскладки.
+    bool system_font = true, bold = false, multiline = false;
+    int size = 10, width = 0;
+    float color[4] = {1, 1, 1, 1};
+    std::string align = "left", valign = "top", text;
+};
+
+struct UiLayout {
+    std::vector<UiItem> items;
+};
+
+bool load_ui(const std::string& path, UiLayout& out, std::string& err);
+
+// <ui> из ui_list: файл раскладки, ani с её роликами, растровый шрифт.
+struct UiDef {
+    std::string name, ani, font, file;  // file — от data/
+    bool multi = false;
+};
+
+// Растровый шрифт JJ_Font (Font/*.dat + PNG): высота, интервал, ширины 95 символов с пробела (ASCII 32..126),
+// 10 символов в ряд; ряд с y = 1, шаг высота + 1; в ряду x с 1, шаг ширина + 1 (JJ_Font::LoadDataFile).
+struct BitmapFont {
+    int height = 0, spacing = 0;
+    std::string texture;                    // от data/
+    std::vector<std::array<int, 4>> glyphs;  // x, y, w, h
+};
+
+bool load_bitmap_font(const std::string& dat_path, BitmapFont& out, std::string& err);
+
 class AniLibrary {
 public:
     // Читает все data/*_resourcelist.xml (ani_list, movieplayer_list, effect_list).
@@ -96,12 +142,21 @@ public:
     // MoviePlayer: длина — самый длинный ролик (AddMovie), тики.
     int player_length(const std::string& name);
 
+    const UiDef* ui(const std::string& name) const;
+    const std::map<std::string, UiDef>& uis() const { return uis_; }
+    std::shared_ptr<const UiLayout> ui_layout(const std::string& name);
+    std::shared_ptr<const BitmapFont> font(const std::string& name);
+
 private:
     std::string root_, error_;
     std::map<std::string, std::pair<std::string, std::string>> ani_files_;  // имя -> (каталог, файл)
     std::map<std::string, std::shared_ptr<const Ani>> anis_;
     std::map<std::string, MoviePlayerDef> players_;
     std::map<std::string, EffectNodeDef> effects_;
+    std::map<std::string, UiDef> uis_;
+    std::map<std::string, std::pair<std::string, std::string>> font_files_;  // имя -> (dat, png) от data/
+    std::map<std::string, std::shared_ptr<const UiLayout>> layouts_;
+    std::map<std::string, std::shared_ptr<const BitmapFont>> fonts_;
 };
 
 }  // namespace pw
