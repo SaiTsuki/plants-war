@@ -1,0 +1,27 @@
+# CLAUDE.md
+
+Порт Plants War (Gamevil, Android 1.5.0, 2013) на ПК: Godot 4.7 + C++.
+Ядро `core/` — чистый C++20 без Godot (данные, сетка/A*, симуляция боя); `gdext/` — GDExtension
+(`PWGame` — симуляция, `PWModels` — 3D-модели/анимации/земля); `scenes/` и `scripts/` — отрисовка, ввод, HUD.
+
+## Сборка и проверка
+- Ресурсы (один раз): `python3 tools/import_apk.py <APK>` → `data/` (XOR 0x86 .dat → .xml). В git не попадают.
+- `./build.sh` — godot-cpp (сабмодуль), ядро, `bin/libplantswar.so`, прогон боя `./build/pw_tests data stage_001 240`.
+- Godot 4.7.2 из Steam: `~/.local/share/Steam/steamapps/common/Godot Engine/godot.x11.opt.tools.64`.
+  Снимок без ручной игры: `godot --path . -- --shot=out.png --shot-at=8 [--zoom=0.6 --speed=3 --stage=stage_002 --hero=2]`
+  (открывает окно на пару секунд). Отладка модели: `godot --headless --path . -s tools/dump_model.gd -- leafy`.
+
+## Реверс
+- `tools/re/decompile.sh <APK>` → `re/libGame_s.c` (Ghidra, строки и константы подставлены; база Ghidra 0x10000).
+  `tools/re/fn.sh 'Class::Method'` — функция. C++-символы в libGame.so не вырезаны.
+- ABI soft-float: Ghidra теряет float-аргументы (`extraout_s0`) — смотреть дизассемблер (`llvm-objdump --triple=thumbv7`, адрес − 0x10000).
+- Механики, взятые из кода, помечать ссылкой на функцию оригинала; не найденные — комментарием «свободный параметр».
+
+## Соглашения
+- Мир в пикселях оригинала (тайл 32 px), в Godot 1 тайл = 1 единица. Оси игры (X, Y по карте, Z вверх) → Godot (X, Z, Y).
+- Модели: локальная вершина = v + pivot части; кватернион `x y z w`; UV без переворота.
+
+## Правила
+- Документация и devlog — вне репозитория: `/home/gillbert/Obsidian/PORT/PlantsWar/` (`index.md`, `todo.md`,
+  заметки `YYYY-MM-DD-описание.md`). В репозитории `.md`, кроме этого файла, быть не должно.
+- Бэкап: bare-репозиторий `/run/media/gillbert/Vol_Yar_NTP/BACKUPS/plants-war.git`, remote `hdd`.

@@ -1,0 +1,241 @@
+#include "pw_models.hpp"
+
+#include <godot_cpp/classes/animation.hpp>
+#include <godot_cpp/classes/animation_library.hpp>
+#include <godot_cpp/classes/animation_player.hpp>
+#include <godot_cpp/classes/array_mesh.hpp>
+#include <godot_cpp/classes/image.hpp>
+#include <godot_cpp/classes/image_texture.hpp>
+#include <godot_cpp/classes/mesh_instance3d.hpp>
+#include <godot_cpp/classes/standard_material3d.hpp>
+#include <godot_cpp/core/class_db.hpp>
+#include <godot_cpp/variant/packed_int32_array.hpp>
+#include <godot_cpp/variant/packed_vector2_array.hpp>
+#include <godot_cpp/variant/packed_vector3_array.hpp>
+#include <godot_cpp/variant/utility_functions.hpp>
+
+#include <algorithm>
+
+namespace godot {
+
+namespace {
+
+std::string str(const String& s) { return s.utf8().get_data(); }
+
+// Игровые оси -> оси Godot: (x, y, z) -> (x, z, y).
+Vector3 conv(const pw::V3& v) { return Vector3(v.x, v.z, v.y); }
+Vector3 conv_scale(const pw::V3& v) { return Vector3(v.x, v.z, v.y); }
+// Поворот при отражении y<->z: ось меняет компоненты местами, угол меняет знак.
+Quaternion conv(const pw::Quat& q) {
+    Quaternion r(-q.x, -q.z, -q.y, q.w);
+    return r.length_squared() > 1e-8 ? r.normalized() : Quaternion();
+}
+
+String node_path(const pw::Model& m, int idx) {
+    String p;
+    for (int i = idx; i >= 0; i = m.parts[i].parent)
+        p = p.is_empty() ? String::utf8(m.parts[i].name.c_str()) : String::utf8(m.parts[i].name.c_str()) + "/" + p;
+    return p;
+}
+
+}  // namespace
+
+bool PWModels::load(const String& data_dir) {
+    root_ = str(data_dir);
+    return res_.load(root_);
+}
+
+bool PWModels::has(const String& instance) const { return res_.has(str(instance)); }
+
+Ref<Texture2D> PWModels::texture_abs(const std::string& path) {
+    if (auto it = textures_.find(path); it != textures_.end()) return it->second;
+    Ref<Texture2D> tex;
+    Ref<Image> img = Image::load_from_file(String::utf8(path.c_str()));
+    if (img.is_valid() && !img->is_empty()) {
+        img->generate_mipmaps();
+        tex = ImageTexture::create_from_image(img);
+    } else {
+        UtilityFunctions::push_warning("PWModels: нет текстуры ", String::utf8(path.c_str()));
+    }
+    textures_[path] = tex;
+    return tex;
+}
+
+Ref<Texture2D> PWModels::texture(const String& rel_path) { return texture_abs(root_ + "/" + str(rel_path)); }
+
+Ref<Material> PWModels::material(const pw::Material& m) {
+    std::string key = m.texture + "|" + m.name;
+    if (auto it = materials_.find(key); it != materials_.end()) return it->second;
+    Ref<StandardMaterial3D> mat;
+    mat.instantiate();
+    if (!m.texture.empty()) {
+        Ref<Texture2D> tex = texture_abs(m.texture);
+        if (tex.is_valid()) mat->set_texture(BaseMaterial3D::TEXTURE_ALBEDO, tex);
+    }
+    mat->set_texture_filter(BaseMaterial3D::TEXTURE_FILTER_LINEAR_WITH_MIPMAPS);
+    mat->set_shading_mode(BaseMaterial3D::SHADING_MODE_PER_VERTEX);
+    mat->set_specular_mode(BaseMaterial3D::SPECULAR_DISABLED);
+    materials_[key] = mat;
+    return mat;
+}
+
+Node3D* PWModels::instantiate(const String& instance) {
+    const pw::ModelInstanceDef* def = res_.instance(str(instance));
+    if (!def) return nullptr;
+    auto model = res_.model(def->model_path);
+    auto mats = res_.materials(def->material_path);
+
+    Node3D* root = memnew(Node3D);
+    root->set_name(instance);
+    std::vector<Node3D*> nodes(model->parts.size(), nullptr);
+    // Родители раньше детей: создаём узлы, затем вешаем по иерархии.
+    for (size_t i = 0; i < model->parts.size(); ++i) {
+        const pw::MeshPart& p = model->parts[i];
+        Node3D* n;
+        if (!p.faces.empty()) {
+            PackedVector3Array verts, normals;
+            PackedVector2Array uvs;
+            for (size_t f = 0; f < p.faces.size(); ++f) {
+                const auto& face = p.faces[f];
+                const std::array<int, 3> uvf = f < p.uvfaces.size() ? p.uvfaces[f] : std::array<int, 3>{-1, -1, -1};
+                // Обход 3ds Max (против часовой) после отражения осей становится по часовой —
+                // как раз лицевым для Godot, поэтому порядок вершин сохраняем.
+                for (int k : {0, 1, 2}) {
+                    int vi = face[k];
+                    if (vi < 0 || vi >= int(p.verts.size())) vi = 0;
+                    // Вершины хранятся со сдвигом на pivot части: локальная точка = v + pivot.
+                    const pw::V3& v = p.verts[vi];
+                    verts.push_back(conv(pw::V3{v.x + p.pivot.x, v.y + p.pivot.y, v.z + p.pivot.z}));
+                    normals.push_back(vi < int(p.normals.size()) ? conv(p.normals[vi]).normalized() : Vector3(0, 1, 0));
+                    int ui = uvf[k];
+                    pw::V2 uv = ui >= 0 && ui < int(p.uvs.size()) ? p.uvs[ui] : pw::V2{};
+                    uvs.push_back(Vector2(uv.x, uv.y));
+                }
+            }
+            Array arrays;
+            arrays.resize(Mesh::ARRAY_MAX);
+            arrays[Mesh::ARRAY_VERTEX] = verts;
+            arrays[Mesh::ARRAY_NORMAL] = normals;
+            arrays[Mesh::ARRAY_TEX_UV] = uvs;
+            Ref<ArrayMesh> mesh;
+            mesh.instantiate();
+            mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays);
+            for (auto& m : *mats)
+                if (m.name == p.material || mats->size() == 1) {
+                    mesh->surface_set_material(0, material(m));
+                    break;
+                }
+            MeshInstance3D* mi = memnew(MeshInstance3D);
+            mi->set_mesh(mesh);
+            n = mi;
+        } else {
+            n = memnew(Node3D);  // служебные точки: damage, attack, info
+        }
+        n->set_name(String::utf8(p.name.c_str()));
+        n->set_position(conv(p.pos));
+        n->set_quaternion(conv(p.rot));
+        n->set_scale(conv_scale(p.scale));
+        nodes[i] = n;
+    }
+    for (size_t i = 0; i < nodes.size(); ++i) {
+        int parent = model->parts[i].parent;
+        if (parent >= 0 && parent != int(i)) nodes[parent]->add_child(nodes[i]);
+        else root->add_child(nodes[i]);
+    }
+
+    if (!def->animations.empty()) {
+        AnimationPlayer* player = memnew(AnimationPlayer);
+        player->set_name("AnimationPlayer");
+        Ref<AnimationLibrary> lib;
+        lib.instantiate();
+        for (auto& [name, src] : def->animations) {
+            auto a = res_.animation(src.first, src.second);
+            Ref<Animation> anim;
+            anim.instantiate();
+            anim->set_length(std::max(a->length, 1.f / 30.f));
+            anim->set_loop_mode(a->repeat ? Animation::LOOP_LINEAR : Animation::LOOP_NONE);
+            for (auto& [part, keys] : a->tracks) {
+                int idx = model->find(part);
+                if (idx < 0 || keys.empty()) continue;
+                NodePath path(node_path(*model, idx));
+                int tp = anim->add_track(Animation::TYPE_POSITION_3D);
+                int tr = anim->add_track(Animation::TYPE_ROTATION_3D);
+                int ts = anim->add_track(Animation::TYPE_SCALE_3D);
+                anim->track_set_path(tp, path);
+                anim->track_set_path(tr, path);
+                anim->track_set_path(ts, path);
+                for (auto& k : keys) {
+                    anim->position_track_insert_key(tp, k.time, conv(k.pos));
+                    anim->rotation_track_insert_key(tr, k.time, conv(k.rot));
+                    anim->scale_track_insert_key(ts, k.time, conv_scale(k.scale));
+                }
+            }
+            lib->add_animation(String::utf8(name.c_str()), anim);
+        }
+        player->add_animation_library("", lib);
+        root->add_child(player);
+    }
+    return root;
+}
+
+Node3D* PWModels::build_ground(const Dictionary& map) {
+    int w = map.get("w", 0), h = map.get("h", 0);
+    int tw = map.get("tile_w", 32), th = map.get("tile_h", 32);
+    String src = map.get("tile_src", "tile.png");
+    PackedInt32Array tiles = map.get("tiles", PackedInt32Array());
+    Ref<Texture2D> tex = texture("Map/" + src);
+    Node3D* root = memnew(Node3D);
+    root->set_name("Ground");
+    if (tex.is_null() || w <= 0 || h <= 0) return root;
+
+    // TileMap::CreateTile: тайлы tw x th, отступ 2 px от края атласа, столбцов = ширина / tw.
+    const float pad = 2.f, inset = 0.5f;
+    const float iw = float(tex->get_width()), ih = float(tex->get_height());
+    const int cols = std::max(1, int(iw) / tw);
+    PackedVector3Array verts, normals;
+    PackedVector2Array uvs;
+    for (int y = 0; y < h; ++y)
+        for (int x = 0; x < w; ++x) {
+            int t = y * w + x < tiles.size() ? tiles[y * w + x] : 0;
+            float u0 = (pad + (t % cols) * tw + inset) / iw, u1 = (pad + (t % cols + 1) * tw - inset) / iw;
+            float v0 = (pad + (t / cols) * th + inset) / ih, v1 = (pad + (t / cols + 1) * th - inset) / ih;
+            Vector3 a(x, 0, y), b(x + 1, 0, y), c(x + 1, 0, y + 1), d(x, 0, y + 1);
+            Vector2 ua(u0, v0), ub(u1, v0), uc(u1, v1), ud(u0, v1);
+            // По часовой стрелке при взгляде сверху — лицевая сторона в Godot.
+            for (auto [p, uv] : {std::pair{a, ua}, {b, ub}, {c, uc}, {a, ua}, {c, uc}, {d, ud}}) {
+                verts.push_back(p);
+                normals.push_back(Vector3(0, 1, 0));
+                uvs.push_back(uv);
+            }
+        }
+    Array arrays;
+    arrays.resize(Mesh::ARRAY_MAX);
+    arrays[Mesh::ARRAY_VERTEX] = verts;
+    arrays[Mesh::ARRAY_NORMAL] = normals;
+    arrays[Mesh::ARRAY_TEX_UV] = uvs;
+    Ref<ArrayMesh> mesh;
+    mesh.instantiate();
+    mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays);
+    Ref<StandardMaterial3D> mat;
+    mat.instantiate();
+    mat->set_texture(BaseMaterial3D::TEXTURE_ALBEDO, tex);
+    mat->set_texture_filter(BaseMaterial3D::TEXTURE_FILTER_LINEAR_WITH_MIPMAPS);
+    mat->set_cull_mode(BaseMaterial3D::CULL_DISABLED);
+    mat->set_specular_mode(BaseMaterial3D::SPECULAR_DISABLED);
+    mesh->surface_set_material(0, mat);
+    MeshInstance3D* mi = memnew(MeshInstance3D);
+    mi->set_name("Tiles");
+    mi->set_mesh(mesh);
+    root->add_child(mi);
+    return root;
+}
+
+void PWModels::_bind_methods() {
+    ClassDB::bind_method(D_METHOD("load", "data_dir"), &PWModels::load);
+    ClassDB::bind_method(D_METHOD("has", "instance"), &PWModels::has);
+    ClassDB::bind_method(D_METHOD("instantiate", "instance"), &PWModels::instantiate);
+    ClassDB::bind_method(D_METHOD("build_ground", "map"), &PWModels::build_ground);
+    ClassDB::bind_method(D_METHOD("texture", "rel_path"), &PWModels::texture);
+}
+
+}  // namespace godot

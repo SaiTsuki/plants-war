@@ -1,0 +1,633 @@
+#include "pw/world.hpp"
+
+#include <algorithm>
+#include <cmath>
+
+namespace pw {
+
+namespace {
+
+constexpr float kScanPeriod = 0.5f;     // AttackableUnit::Scan: 500 мс
+constexpr float kScanRadius = 300.f;    // Unit::UpdateUnitData: радиус поиска целей
+constexpr float kRegenPeriod = 20.f;    // PlayScene::RegenUnit: 20000 мс
+constexpr float kQueueStep = 0.3f;      // PlayScene::RegenUnit: 300 мс между выходами
+constexpr int kWavesPerStampede = 7;    // PlayScene::RegenUnit: счётчик 7
+constexpr float kCritMul = 1.5f;        // Weapon::DamageTarget
+constexpr float kFirstWave = 3.f;       // свободный параметр: задержка первой волны
+constexpr float kHeroRespawn = 10.f;    // свободный параметр: в Hero::SetStatus не разобран
+constexpr int kHolyHp = 2000;           // свободный параметр: прочность святилища
+constexpr int kHolyArmor = 5;           // свободный параметр
+constexpr float kHolyHealRadius = 90.f; // свободный параметр: лечение героя у святилища
+constexpr float kUnitHeight = 12.f;     // высота вылета снаряда
+
+float dist(float ax, float ay, float bx, float by) { return std::hypot(bx - ax, by - ay); }
+
+bool is_enemy_of(Side a, Side b) {
+    return (a == Side::Player && b == Side::Enemy) || (a == Side::Enemy && b == Side::Player);
+}
+
+}  // namespace
+
+Unit* World::get(int id) {
+    for (auto& u : units_)
+        if (u.id == id && !u.removed) return &u;
+    return nullptr;
+}
+
+const Unit* World::unit(int id) const {
+    for (auto& u : units_)
+        if (u.id == id && !u.removed) return &u;
+    return nullptr;
+}
+
+void World::push(Event::Type t, int unit, int value, float x, float y, std::string name) {
+    events_.push_back({t, unit, value, x, y, std::move(name)});
+}
+
+Unit& World::add_unit(Kind kind, Side side, const std::string& name) {
+    Unit u;
+    u.id = next_id_++;
+    u.kind = kind;
+    u.side = side;
+    u.name = name;
+    if (auto* o = data_.object(name)) {
+        u.tiles_w = o->w;
+        u.tiles_h = o->h;
+        for (auto& r : o->resources) u.models.push_back(r.model);
+        if (!o->resources.empty()) u.model_scale = o->resources.front().scale;
+    }
+    u.size = Grid::kCell * std::max(u.tiles_w, u.tiles_h);
+    units_.push_back(u);
+    return units_.back();
+}
+
+void World::setup_from_unit_data(Unit& u, const UnitData& d, int level) {
+    // Unit::UpdateUnitData: стат = база + (уровень - 1) * рост.
+    int l = std::max(0, level - 1);
+    u.unit_id = d.id;
+    u.level = level;
+    int old_max = u.max_hp;
+    u.max_hp = d.hp + l * d.grow_hp;
+    u.max_mp = d.mp + l * d.grow_mp;
+    u.hp = old_max > 0 ? std::max(1, u.hp * u.max_hp / old_max) : u.max_hp;
+    u.mp = std::min(u.mp ? u.mp : u.max_mp, u.max_mp);
+    u.speed = float(d.speed + l * d.grow_speed);
+    u.power = d.power + l * d.grow_power;
+    u.armor = d.armor + l * d.grow_armor;
+    u.critical = d.critical + l * d.grow_critical;
+    u.delay = std::max(150, d.delay + l * d.grow_delay) / 1000.f;
+    u.range = float(d.range + l * d.grow_range);
+    u.heal_hp = d.heal_hp + l * d.grow_heal_hp;
+    u.heal_mp = d.heal_mp + l * d.grow_heal_mp;
+    u.splash = float(d.weapon_option + l * d.weapon_grow_option);
+    u.weapon = data_.weapon(d.weapon_id);
+    u.exp_reward = d.exp;
+    u.attackable = true;
+    u.movable = true;
+}
+
+void World::setup_from_tower(Unit& u, const TowerData& t) {
+    u.max_hp = u.hp = t.hp;
+    u.power = t.power;
+    u.armor = t.armor;
+    u.delay = t.delay / 1000.f;
+    u.range = float(t.range);
+    u.heal_hp = t.heal_hp;
+    u.splash = float(t.weapon_option);
+    u.weapon = data_.weapon(t.weapon_id);
+    u.exp_reward = t.exp;
+    u.attackable = true;
+}
+
+bool World::start(const StageSetup& setup) {
+    setup_ = setup;
+    units_.clear();
+    projectiles_.clear();
+    events_.clear();
+    next_id_ = next_proj_ = 1;
+    hero_ = player_holy_ = enemy_holy_ = -1;
+    time_ = 0;
+    result_ = 0;
+    kills_ = 0;
+    hero_exp_ = 0;
+    hero_respawn_ = 0;
+    wave_level_ = 0;
+    waves_to_big_ = kWavesPerStampede;
+    regen_timer_ = kRegenPeriod - kFirstWave;
+    queue_timer_ = 0;
+    npc_queue_.clear();
+    enemy_queue_.clear();
+
+    if (!data_.load_stage(setup.stage, stage_)) {
+        error_ = "нет стадии " + setup.stage;
+        return false;
+    }
+    if (!data_.load_map(stage_.map, map_)) {
+        error_ = "нет карты " + stage_.map;
+        return false;
+    }
+    grid_.init(map_.w, map_.h, map_.tile_w);
+
+    for (auto& mo : map_.objects) {
+        Kind kind = Kind::Prop;
+        Side side = Side::Neutral;
+        if (mo.type == "player_holy") kind = Kind::Holy, side = Side::Player;
+        else if (mo.type == "enemy_holy") kind = Kind::Holy, side = Side::Enemy;
+        else if (mo.type == "player_tower") kind = Kind::Tower, side = Side::Player;
+        else if (mo.type == "enemy_tower") kind = Kind::Tower, side = Side::Enemy;
+        Unit& u = add_unit(kind, side, mo.name);
+        u.x = (mo.tx + u.tiles_w * 0.5f) * map_.tile_w;
+        u.y = (mo.ty + u.tiles_h * 0.5f) * map_.tile_h;
+        u.dir = mo.direction * 0.785398f;
+        grid_.block_tiles(mo.tx, mo.ty, u.tiles_w, u.tiles_h);
+        if (kind == Kind::Tower) {
+            if (auto* t = data_.tower(mo.name)) setup_from_tower(u, *t);
+            if (!u.models.empty()) u.attack_len = res_.animation_length(u.models.back(), "attack");
+        } else if (kind == Kind::Holy) {
+            u.max_hp = u.hp = kHolyHp;
+            u.armor = kHolyArmor;
+            u.attackable = false;  // святилище не стреляет, но уязвимо
+            (side == Side::Player ? player_holy_ : enemy_holy_) = u.id;
+        }
+    }
+    if (player_holy_ < 0 || enemy_holy_ < 0) {
+        error_ = "на карте нет святилищ";
+        return false;
+    }
+
+    if (const UnitData* hd = data_.unit(setup.hero_unit_id)) {
+        auto [x, y] = create_pos(*get(player_holy_));
+        if (Unit* h = spawn_mobile(Kind::Hero, Side::Player, *hd, setup.hero_level, x, y)) hero_ = h->id;
+    }
+
+    if (setup_.unit_tray.empty()) {
+        // По умолчанию открыты самые ранние союзники; набираем их по очереди, пока хватает PLANT POINTS.
+        std::vector<const UnitData*> npcs;
+        for (auto& [id, d] : data_.units())
+            if (d.type == "npc" && d.unit_point > 0) npcs.push_back(&d);
+        std::sort(npcs.begin(), npcs.end(), [](auto a, auto b) { return a->order < b->order; });
+        int points = stage_.unit_point;
+        for (size_t i = 0; i < npcs.size() && i < 3; ++i)
+            if (npcs[i]->unit_point <= points) {
+                setup_.unit_tray.push_back(npcs[i]->id);
+                points -= npcs[i]->unit_point;
+            }
+    }
+    return true;
+}
+
+std::pair<float, float> World::create_pos(const Unit& holy) const {
+    // Выход из святилища в сторону противника, с разбросом (HolyObject::GetCreatePos).
+    const Unit* other = nullptr;
+    for (auto& u : units_)
+        if (u.kind == Kind::Holy && u.side != holy.side) other = &u;
+    float dx = 1, dy = 0;
+    if (other) {
+        float d = std::max(1.f, dist(holy.x, holy.y, other->x, other->y));
+        dx = (other->x - holy.x) / d;
+        dy = (other->y - holy.y) / d;
+    }
+    std::uniform_real_distribution<float> jitter(-20.f, 20.f);
+    auto& rng = const_cast<std::mt19937&>(rng_);
+    float r = holy.size * 0.5f + 20.f;
+    float j = jitter(rng);
+    float x = holy.x + dx * r - dy * j, y = holy.y + dy * r + dx * j;
+    auto [cx, cy] = grid_.cell_of(x, y);
+    auto [fx, fy] = grid_.nearest_free(cx, cy);
+    return grid_.center_of(fx, fy);
+}
+
+Unit* World::spawn_mobile(Kind kind, Side side, const UnitData& d, int level, float x, float y) {
+    Unit& u = add_unit(kind, side, d.name);
+    if (u.models.empty()) u.models.push_back(d.name);
+    setup_from_unit_data(u, d, level);
+    u.x = x;
+    u.y = y;
+    u.dir = side == Side::Player ? -0.785f : 2.356f;
+    u.attack_len = res_.animation_length(u.models.front(), "attack");
+    u.end_len = res_.animation_length(u.models.front(), "end");
+    if (u.attack_len <= 0) u.attack_len = 0.4f;
+    u.scan_t = std::uniform_real_distribution<float>(0, kScanPeriod)(rng_);
+    return &u;
+}
+
+void World::spawn_wave() {
+    if (--waves_to_big_ < 1) {
+        waves_to_big_ = kWavesPerStampede;
+        ++wave_level_;
+        push(Event::BigWave, -1, wave_level_, 0, 0, "effect_warning");
+    } else {
+        push(Event::Wave, -1, wave_level_, 0, 0);
+    }
+    for (int id : setup_.unit_tray) npc_queue_.push_back(id);
+    int mission = std::clamp(setup_.difficulty, 0, int(stage_.missions.size()) - 1);
+    if (stage_.missions.empty()) return;
+    // Свободный параметр: в "стадо" список зверей идёт дважды.
+    int reps = waves_to_big_ == kWavesPerStampede ? 2 : 1;
+    for (int r = 0; r < reps; ++r)
+        for (auto& name : stage_.missions[mission].enemies)
+            if (auto* d = data_.unit(name)) enemy_queue_.push_back(d->id);
+}
+
+void World::spawn_queued(float dt) {
+    if (npc_queue_.empty() && enemy_queue_.empty()) {
+        regen_timer_ += dt;
+        if (regen_timer_ >= kRegenPeriod) {
+            regen_timer_ -= kRegenPeriod;
+            spawn_wave();
+        }
+        return;
+    }
+    queue_timer_ += dt;
+    if (queue_timer_ < kQueueStep) return;
+    queue_timer_ -= kQueueStep;
+    if (!npc_queue_.empty()) {
+        int id = npc_queue_.front();
+        npc_queue_.erase(npc_queue_.begin());
+        Unit* holy = get(player_holy_);
+        if (holy && holy->state != State::Dead)
+            if (auto* d = data_.unit(id)) {
+                // Уровень союзника: уровень юнита + стартовый уровень стадии - 1.
+                auto [x, y] = create_pos(*holy);
+                spawn_mobile(Kind::Npc, Side::Player, *d, setup_.npc_level + stage_.start_level - 1, x, y);
+            }
+    }
+    if (!enemy_queue_.empty()) {
+        int id = enemy_queue_.front();
+        enemy_queue_.erase(enemy_queue_.begin());
+        Unit* holy = get(enemy_holy_);
+        if (holy && holy->state != State::Dead)
+            if (auto* d = data_.unit(id)) {
+                auto [x, y] = create_pos(*holy);
+                // Свободный параметр: звери растут на уровень с каждым "стадом".
+                spawn_mobile(Kind::Enemy, Side::Enemy, *d, stage_.start_level + wave_level_, x, y);
+            }
+    }
+}
+
+void World::order_move(float x, float y) {
+    Unit* h = get(hero_);
+    if (!h || h->state == State::Dead) return;
+    h->has_order = true;
+    h->forced_target = false;
+    h->target = -1;
+    h->order_x = x;
+    h->order_y = y;
+    h->repath_t = 0;
+}
+
+void World::order_attack(int unit_id) {
+    Unit* h = get(hero_);
+    Unit* t = get(unit_id);
+    if (!h || !t || h->state == State::Dead || !is_enemy_of(h->side, t->side) || t->state == State::Dead) return;
+    h->has_order = false;
+    h->forced_target = true;
+    h->target = unit_id;
+    h->repath_t = 0;
+}
+
+int World::hero_exp_next() const {
+    // Свободный параметр: формула AttackableUnit::CalcExp не разобрана; порог = exp героя * уровень.
+    const Unit* h = unit(hero_);
+    const UnitData* d = data_.unit(setup_.hero_unit_id);
+    int lvl = h ? h->level : setup_.hero_level;
+    return (d ? d->exp : 500) * lvl;
+}
+
+bool World::in_reach(const Unit& u, const Unit& t) const {
+    // AttackableUnit::CheckAttackRadius: дистанция <= (размер цели + свой размер)/2 + дальность.
+    float reach = (u.size + t.size) * 0.5f + u.range;
+    return dist(u.x, u.y, t.x, t.y) <= reach;
+}
+
+void World::find_target(Unit& u) {
+    if (u.forced_target) {
+        Unit* t = get(u.target);
+        if (t && t->state != State::Dead) return;
+        u.forced_target = false;
+    }
+    float radius = u.kind == Kind::Tower ? u.range + u.size : kScanRadius;
+    int best = -1;
+    float best_d = 1e9f;
+    for (auto& t : units_) {
+        if (t.removed || t.state == State::Dead || !is_enemy_of(u.side, t.side) || t.max_hp <= 0) continue;
+        float d = dist(u.x, u.y, t.x, t.y) - t.size * 0.5f;
+        if (d <= radius && d < best_d) best_d = d, best = t.id;
+    }
+    if (best < 0 && (u.kind == Kind::Npc || u.kind == Kind::Enemy || u.kind == Kind::Mercenary)) {
+        // Enemy/Npc::FindTarget: нет никого рядом — идти на вражеское святилище.
+        best = u.side == Side::Player ? enemy_holy_ : player_holy_;
+    }
+    u.target = best;
+}
+
+void World::move_towards(Unit& u, float gx, float gy, float dt) {
+    u.repath_t -= dt;
+    if (u.repath_t <= 0 || dist(gx, gy, u.path_goal_x, u.path_goal_y) > 24.f || u.path_i >= u.path.size()) {
+        u.repath_t = 1.0f;
+        u.path_goal_x = gx;
+        u.path_goal_y = gy;
+        u.path.clear();
+        u.path_i = 0;
+        auto cells = grid_.find_path(grid_.cell_of(u.x, u.y), grid_.cell_of(gx, gy));
+        // Сглаживание: оставляем только точки, которые не видно напрямую.
+        float px = u.x, py = u.y;
+        for (size_t i = 0; i < cells.size(); ++i) {
+            auto [cx, cy] = grid_.center_of(cells[i].first, cells[i].second);
+            bool last = i + 1 == cells.size();
+            if (!last) {
+                auto [nx, ny] = grid_.center_of(cells[i + 1].first, cells[i + 1].second);
+                if (grid_.line_free(px, py, nx, ny)) continue;
+            }
+            u.path.push_back({cx, cy});
+            px = cx, py = cy;
+        }
+        if (!u.path.empty() && !grid_.blocked(grid_.cell_of(gx, gy).first, grid_.cell_of(gx, gy).second))
+            u.path.back() = {gx, gy};
+    }
+    if (u.path_i >= u.path.size()) {
+        u.state = State::Idle;
+        return;
+    }
+    auto [wx, wy] = u.path[u.path_i];
+    float d = dist(u.x, u.y, wx, wy);
+    float step = u.speed * dt;
+    if (d <= step) {
+        u.x = wx, u.y = wy;
+        ++u.path_i;
+    } else {
+        u.x += (wx - u.x) / d * step;
+        u.y += (wy - u.y) / d * step;
+    }
+    if (d > 0.01f) u.dir = std::atan2(wy - u.y, wx - u.x);
+    u.state = State::Move;
+}
+
+void World::fire(Unit& u) {
+    Unit* t = get(u.target);
+    if (!t || t->state == State::Dead) return;
+    const WeaponData* w = u.weapon;
+    if (w && !w->start_sound.empty()) push(Event::Sound, u.id, 0, u.x, u.y, w->start_sound);
+    push(Event::Shot, u.id, t->id, u.x, u.y);
+    bool instant = !w || w->type == "body" || w->speed <= 0;
+    bool area = w && (w->attack_type == "splash" || w->attack_type == "round") && u.splash > 0;
+    if (instant) {
+        if (area) splash_damage(&u, u.side, t->x, t->y, u.splash, u.power, u.critical, w);
+        else deal_damage(&u, *t, u.power, u.critical, w);
+        return;
+    }
+    Projectile p;
+    p.id = next_proj_++;
+    p.owner = u.id;
+    p.target = t->id;
+    p.side = u.side;
+    p.weapon = w;
+    p.sx = p.x = u.x;
+    p.sy = p.y = u.y;
+    p.sz = p.z = u.kind == Kind::Tower ? 40.f : kUnitHeight;
+    p.tx = t->x, p.ty = t->y, p.tz = kUnitHeight;
+    p.speed = float(w->speed);
+    p.damage = u.power;
+    p.critical = u.critical;
+    p.splash = area ? u.splash : 0;
+    projectiles_.push_back(p);
+}
+
+void World::deal_damage(Unit* attacker, Unit& t, int damage, int critical, const WeaponData* w) {
+    if (t.state == State::Dead || t.max_hp <= 0) return;
+    int dmg = damage;
+    if (critical > 0 && int(rng_() % 100) < critical) {
+        dmg = int(dmg * kCritMul);
+        push(Event::Crit, t.id, dmg, t.x, t.y, "critical");
+    }
+    // AttackableUnit::UndergoAttack: урон минус броня, но не меньше 1.
+    dmg = std::max(1, dmg - t.armor);
+    t.hp -= dmg;
+    push(Event::Hit, t.id, dmg, t.x, t.y, w ? w->damage_effect_name : std::string("hit"));
+    if (w && !w->end_sound.empty()) push(Event::Sound, t.id, 0, t.x, t.y, w->end_sound);
+    if (t.hp <= 0) {
+        t.hp = 0;
+        kill(t, attacker);
+    }
+}
+
+void World::splash_damage(Unit* attacker, Side side, float x, float y, float r, int damage, int critical,
+                          const WeaponData* w) {
+    if (w && !w->end_effect_name.empty()) push(Event::Effect, -1, 0, x, y, w->end_effect_name);
+    for (auto& t : units_)
+        if (!t.removed && t.state != State::Dead && is_enemy_of(side, t.side) &&
+            dist(x, y, t.x, t.y) <= r + t.size * 0.5f)
+            deal_damage(attacker, t, damage, critical, w);
+}
+
+void World::kill(Unit& u, Unit* killer) {
+    u.state = State::Dead;
+    u.state_time = 0;
+    u.dead_t = 0;
+    u.target = -1;
+    u.path.clear();
+    push(Event::Death, u.id, 0, u.x, u.y);
+    if (u.kind == Kind::Tower || u.kind == Kind::Holy) grid_.block_tiles(int(u.x / map_.tile_w - u.tiles_w * 0.5f),
+                                                                         int(u.y / map_.tile_h - u.tiles_h * 0.5f),
+                                                                         u.tiles_w, u.tiles_h, false);
+    if (u.id == hero_) hero_respawn_ = kHeroRespawn;
+    if (u.side == Side::Enemy && killer && killer->side == Side::Player) {
+        ++kills_;
+        // Опыт получает герой (AttackableUnit::ReturnExpToHero), кто бы ни добил.
+        Unit* h = get(hero_);
+        if (h && h->state != State::Dead) {
+            hero_exp_ += u.exp_reward;
+            while (hero_exp_ >= hero_exp_next()) {
+                hero_exp_ -= hero_exp_next();
+                if (auto* d = data_.unit(h->unit_id)) setup_from_unit_data(*h, *d, h->level + 1);
+                h->hp = h->max_hp;
+                h->mp = h->max_mp;
+                push(Event::LevelUp, h->id, h->level, h->x, h->y, "levelup");
+            }
+        }
+    }
+    check_result();
+}
+
+void World::check_result() {
+    if (result_ != 0) return;
+    const Unit* eh = unit(enemy_holy_);
+    const Unit* ph = unit(player_holy_);
+    if (eh && eh->state == State::Dead) {
+        result_ = 1;
+        push(Event::Win, -1, 0, eh->x, eh->y);
+    } else if (ph && ph->state == State::Dead) {
+        result_ = -1;
+        push(Event::Lose, -1, 0, ph->x, ph->y);
+    }
+}
+
+void World::update_unit(Unit& u, float dt) {
+    u.state_time += dt;
+    if (u.state == State::Dead) {
+        u.dead_t += dt;
+        if (u.kind != Kind::Holy && u.kind != Kind::Tower && u.kind != Kind::Hero && u.dead_t > u.end_len + 1.5f)
+            u.removed = true;
+        return;
+    }
+    // Unit::HealFromTime: раз в секунду восстановление HP/MP.
+    u.regen_t += dt;
+    if (u.regen_t >= 1.f) {
+        u.regen_t -= 1.f;
+        u.hp = std::min(u.max_hp, u.hp + u.heal_hp);
+        u.mp = std::min(u.max_mp, u.mp + u.heal_mp);
+        if (u.id == hero_) {
+            const Unit* holy = unit(player_holy_);
+            if (holy && dist(u.x, u.y, holy->x, holy->y) < kHolyHealRadius + holy->size * 0.5f) {
+                u.hp = std::min(u.max_hp, u.hp + std::max(1, u.max_hp / 20));
+                u.mp = std::min(u.max_mp, u.mp + std::max(1, u.max_mp / 20));
+            }
+        }
+    }
+    if (!u.attackable) return;
+
+    u.attack_cd -= dt;
+    u.scan_t -= dt;
+    if (u.scan_t <= 0) {
+        u.scan_t += kScanPeriod;
+        if (!(u.kind == Kind::Hero && u.has_order)) find_target(u);
+    }
+    Unit* t = get(u.target);
+    if (t && (t->state == State::Dead || t->removed)) {
+        u.target = -1;
+        t = nullptr;
+    }
+
+    if (u.state == State::Attack) {
+        // Удар наносится по окончании анимации атаки (AttackableUnit::AttackReady).
+        if (t) u.dir = std::atan2(t->y - u.y, t->x - u.x);
+        if (u.state_time >= u.attack_len) {
+            fire(u);
+            u.state = State::Idle;
+            u.state_time = 0;
+            u.attack_cd = u.delay;
+        }
+        return;
+    }
+
+    if (u.kind == Kind::Hero && u.has_order) {
+        if (dist(u.x, u.y, u.order_x, u.order_y) < 4.f) {
+            u.has_order = false;
+            u.state = State::Idle;
+            u.scan_t = 0;
+        } else {
+            move_towards(u, u.order_x, u.order_y, dt);
+            if (u.state == State::Idle) u.has_order = false;  // недостижимо
+        }
+        return;
+    }
+
+    if (t) {
+        if (in_reach(u, *t)) {
+            u.dir = std::atan2(t->y - u.y, t->x - u.x);
+            if (u.attack_cd <= 0) {
+                u.state = State::Attack;
+                u.state_time = 0;
+            } else if (u.state != State::Idle) {
+                u.state = State::Idle;
+                u.state_time = 0;
+            }
+            return;
+        }
+        if (u.movable) {
+            move_towards(u, t->x, t->y, dt);
+            return;
+        }
+    }
+    if (u.state != State::Idle) {
+        u.state = State::Idle;
+        u.state_time = 0;
+    }
+}
+
+void World::update_projectiles(float dt) {
+    for (auto& p : projectiles_) {
+        if (!p.alive) continue;
+        if (Unit* t = get(p.target); t && t->state != State::Dead) p.tx = t->x, p.ty = t->y;
+        float d = dist(p.x, p.y, p.tx, p.ty);
+        float step = p.speed * dt;
+        if (d <= step + 1.f) {
+            p.alive = false;
+            Unit* owner = get(p.owner);
+            if (p.splash > 0) {
+                splash_damage(owner, p.side, p.tx, p.ty, p.splash, p.damage, p.critical, p.weapon);
+            } else if (Unit* t = get(p.target)) {
+                deal_damage(owner, *t, p.damage, p.critical, p.weapon);
+            }
+            continue;
+        }
+        p.x += (p.tx - p.x) / d * step;
+        p.y += (p.ty - p.y) / d * step;
+        p.t += dt;
+        // Навесная траектория для curve-оружия: парабола по доле пройденного пути.
+        float total = dist(p.sx, p.sy, p.tx, p.ty);
+        float k = total > 1 ? 1.f - dist(p.x, p.y, p.tx, p.ty) / total : 1.f;
+        float base = p.sz + (p.tz - p.sz) * k;
+        p.z = base + ((p.weapon && p.weapon->curve) ? 4.f * total * 0.35f * k * (1 - k) : 0.f);
+    }
+    projectiles_.erase(std::remove_if(projectiles_.begin(), projectiles_.end(), [](auto& p) { return !p.alive; }),
+                       projectiles_.end());
+}
+
+void World::separate(float dt) {
+    // Мягкое расталкивание, чтобы толпа не схлопывалась в точку (в оригинале — занятость клеток).
+    const float r = 14.f;
+    for (size_t i = 0; i < units_.size(); ++i) {
+        Unit& a = units_[i];
+        if (!a.movable || a.removed || a.state == State::Dead) continue;
+        for (size_t j = i + 1; j < units_.size(); ++j) {
+            Unit& b = units_[j];
+            if (!b.movable || b.removed || b.state == State::Dead) continue;
+            float dx = b.x - a.x, dy = b.y - a.y, d = std::hypot(dx, dy);
+            if (d >= r) continue;
+            if (d < 0.01f) dx = 1, dy = 0, d = 1;
+            float push = std::min((r - d) * 0.5f, 60.f * dt);
+            float ux = dx / d * push, uy = dy / d * push;
+            auto try_move = [&](Unit& u, float mx, float my) {
+                auto [cx, cy] = grid_.cell_of(u.x + mx, u.y + my);
+                if (!grid_.blocked(cx, cy)) u.x += mx, u.y += my;
+            };
+            try_move(a, -ux, -uy);
+            try_move(b, ux, uy);
+        }
+    }
+}
+
+void World::step(float dt) {
+    if (result_ != 0) dt *= 0.f;
+    time_ += dt;
+    spawn_queued(dt);
+    for (size_t i = 0; i < units_.size(); ++i)
+        if (!units_[i].removed) update_unit(units_[i], dt);
+    update_projectiles(dt);
+    separate(dt);
+
+    if (hero_respawn_ > 0 && result_ == 0) {
+        hero_respawn_ -= dt;
+        if (hero_respawn_ <= 0) {
+            hero_respawn_ = 0;
+            Unit* h = get(hero_);
+            Unit* holy = get(player_holy_);
+            if (h && holy) {
+                auto [x, y] = create_pos(*holy);
+                h->x = x, h->y = y;
+                h->hp = h->max_hp;
+                h->mp = h->max_mp;
+                h->state = State::Idle;
+                h->state_time = 0;
+                h->has_order = false;
+                h->target = -1;
+                push(Event::Respawn, h->id, 0, x, y);
+            }
+        }
+    }
+    // Мёртвые выпадают из списка, кроме героя (он возрождается) и построек (руины остаются).
+    units_.erase(std::remove_if(units_.begin(), units_.end(), [](auto& u) { return u.removed; }), units_.end());
+}
+
+}  // namespace pw

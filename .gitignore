@@ -1,0 +1,9 @@
+# Godot 4+ specific ignores
+.godot/
+/android/
+/build/
+/bin/*.so
+*.log
+# Ресурсы оригинальной игры извлекаются из APK (tools/import_apk.py) и в репозиторий не попадают.
+/data/
+/re/

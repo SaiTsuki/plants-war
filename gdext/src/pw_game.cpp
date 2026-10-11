@@ -1,0 +1,221 @@
+#include "pw_game.hpp"
+
+#include <godot_cpp/core/class_db.hpp>
+#include <godot_cpp/variant/packed_int32_array.hpp>
+#include <godot_cpp/variant/packed_string_array.hpp>
+
+namespace godot {
+
+namespace {
+
+std::string str(const String& s) { return s.utf8().get_data(); }
+String gstr(const std::string& s) { return String::utf8(s.c_str()); }
+
+const char* kind_name(pw::Kind k) {
+    switch (k) {
+        case pw::Kind::Hero: return "hero";
+        case pw::Kind::Npc: return "npc";
+        case pw::Kind::Enemy: return "enemy";
+        case pw::Kind::Mercenary: return "mercenary";
+        case pw::Kind::Boss: return "boss";
+        case pw::Kind::Tower: return "tower";
+        case pw::Kind::Holy: return "holy";
+        default: return "prop";
+    }
+}
+
+const char* state_name(pw::State s) {
+    switch (s) {
+        case pw::State::Move: return "run";
+        case pw::State::Attack: return "attack";
+        case pw::State::Dead: return "end";
+        default: return "stop";
+    }
+}
+
+const char* event_name(pw::Event::Type t) {
+    switch (t) {
+        case pw::Event::Hit: return "hit";
+        case pw::Event::Crit: return "crit";
+        case pw::Event::Death: return "death";
+        case pw::Event::Shot: return "shot";
+        case pw::Event::Wave: return "wave";
+        case pw::Event::BigWave: return "big_wave";
+        case pw::Event::Win: return "win";
+        case pw::Event::Lose: return "lose";
+        case pw::Event::LevelUp: return "level_up";
+        case pw::Event::Sound: return "sound";
+        case pw::Event::Effect: return "effect";
+        case pw::Event::Respawn: return "respawn";
+    }
+    return "?";
+}
+
+}  // namespace
+
+bool PWGame::load(const String& data_dir) {
+    std::string root = str(data_dir);
+    if (!data_.load(root)) {
+        error_ = data_.error();
+        return false;
+    }
+    if (!res_.load(root)) {
+        error_ = "нет 3D-ресурсов в " + root;
+        return false;
+    }
+    return true;
+}
+
+bool PWGame::start(const String& stage, int hero_unit_id, int difficulty) {
+    world_ = std::make_unique<pw::World>(data_, res_);
+    pw::StageSetup s;
+    s.stage = str(stage);
+    s.hero_unit_id = hero_unit_id;
+    s.difficulty = difficulty;
+    if (!world_->start(s)) {
+        error_ = world_->error();
+        world_.reset();
+        return false;
+    }
+    return true;
+}
+
+void PWGame::step(double dt) {
+    if (world_) world_->step(float(dt));
+}
+
+void PWGame::order_move(const Vector2& pos) {
+    if (world_) world_->order_move(pos.x, pos.y);
+}
+
+void PWGame::order_attack(int unit_id) {
+    if (world_) world_->order_attack(unit_id);
+}
+
+Array PWGame::get_units() const {
+    Array out;
+    if (!world_) return out;
+    for (auto& u : world_->units()) {
+        Dictionary d;
+        d["id"] = u.id;
+        d["kind"] = kind_name(u.kind);
+        d["side"] = int(u.side);
+        d["name"] = gstr(u.name);
+        PackedStringArray models;
+        for (auto& m : u.models) models.push_back(gstr(m));
+        d["models"] = models;
+        d["scale"] = u.model_scale;
+        d["x"] = u.x;
+        d["y"] = u.y;
+        d["dir"] = u.dir;
+        d["tiles"] = Vector2i(u.tiles_w, u.tiles_h);
+        d["state"] = state_name(u.state);
+        d["state_time"] = u.state_time;
+        d["hp"] = u.hp;
+        d["max_hp"] = u.max_hp;
+        d["mp"] = u.mp;
+        d["max_mp"] = u.max_mp;
+        d["level"] = u.level;
+        d["target"] = u.target;
+        out.push_back(d);
+    }
+    return out;
+}
+
+Array PWGame::get_projectiles() const {
+    Array out;
+    if (!world_) return out;
+    for (auto& p : world_->projectiles()) {
+        Dictionary d;
+        d["id"] = p.id;
+        d["x"] = p.x;
+        d["y"] = p.y;
+        d["z"] = p.z;
+        d["side"] = int(p.side);
+        d["resource"] = p.weapon ? gstr(p.weapon->resource) : String();
+        d["type"] = p.weapon ? gstr(p.weapon->type) : String();
+        out.push_back(d);
+    }
+    return out;
+}
+
+Array PWGame::take_events() {
+    Array out;
+    if (!world_) return out;
+    for (auto& e : world_->take_events()) {
+        Dictionary d;
+        d["type"] = event_name(e.type);
+        d["unit"] = e.unit;
+        d["value"] = e.value;
+        d["x"] = e.x;
+        d["y"] = e.y;
+        d["name"] = gstr(e.name);
+        out.push_back(d);
+    }
+    return out;
+}
+
+Dictionary PWGame::get_map() const {
+    Dictionary d;
+    if (!world_) return d;
+    auto& m = world_->map();
+    d["w"] = m.w;
+    d["h"] = m.h;
+    d["tile_src"] = gstr(m.tile_src);
+    d["tile_w"] = m.tile_w;
+    d["tile_h"] = m.tile_h;
+    PackedInt32Array tiles;
+    for (int t : m.tiles) tiles.push_back(t);
+    d["tiles"] = tiles;
+    return d;
+}
+
+Dictionary PWGame::get_status() const {
+    Dictionary d;
+    if (!world_) return d;
+    d["time"] = world_->time();
+    d["result"] = world_->result();
+    d["wave"] = world_->wave();
+    d["kills"] = world_->kills();
+    d["hero"] = world_->hero_id();
+    d["hero_exp"] = world_->hero_exp();
+    d["hero_exp_next"] = world_->hero_exp_next();
+    d["hero_respawn"] = world_->hero_respawn();
+    return d;
+}
+
+Array PWGame::get_heroes() const {
+    Array out;
+    for (auto& [id, u] : data_.units()) {
+        if (u.type != "player") continue;
+        Dictionary d;
+        d["id"] = id;
+        d["name"] = gstr(u.name);
+        d["title"] = gstr(data_.text("unit_name_" + std::to_string(id)));
+        d["order"] = u.order;
+        out.push_back(d);
+    }
+    return out;
+}
+
+String PWGame::text(const String& id) const { return gstr(data_.text(str(id))); }
+
+String PWGame::error() const { return gstr(error_); }
+
+void PWGame::_bind_methods() {
+    ClassDB::bind_method(D_METHOD("load", "data_dir"), &PWGame::load);
+    ClassDB::bind_method(D_METHOD("start", "stage", "hero_unit_id", "difficulty"), &PWGame::start);
+    ClassDB::bind_method(D_METHOD("step", "dt"), &PWGame::step);
+    ClassDB::bind_method(D_METHOD("order_move", "pos"), &PWGame::order_move);
+    ClassDB::bind_method(D_METHOD("order_attack", "unit_id"), &PWGame::order_attack);
+    ClassDB::bind_method(D_METHOD("get_units"), &PWGame::get_units);
+    ClassDB::bind_method(D_METHOD("get_projectiles"), &PWGame::get_projectiles);
+    ClassDB::bind_method(D_METHOD("take_events"), &PWGame::take_events);
+    ClassDB::bind_method(D_METHOD("get_map"), &PWGame::get_map);
+    ClassDB::bind_method(D_METHOD("get_status"), &PWGame::get_status);
+    ClassDB::bind_method(D_METHOD("get_heroes"), &PWGame::get_heroes);
+    ClassDB::bind_method(D_METHOD("text", "id"), &PWGame::text);
+    ClassDB::bind_method(D_METHOD("error"), &PWGame::error);
+}
+
+}  // namespace godot
