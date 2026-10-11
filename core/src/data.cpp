@@ -73,6 +73,19 @@ bool GameData::load(const std::string& root) {
         w.attack_type = e.attribute("attack_type").as_string();
         w.resource = e.attribute("resource").as_string();
         w.attribute = e.attribute("attribute").as_string();
+        {
+            const std::string& t = w.type;
+            w.delivery = t == "2d_bullet" ? Delivery::Bullet : t == "2d_drop" ? Delivery::Drop
+                       : t == "line" ? Delivery::Line : t == "effect" ? Delivery::Effect
+                       : t == "effect_bullet" ? Delivery::EffectBullet : t == "2d_bullet_effect" ? Delivery::BulletEffect
+                       : t == "2d_multi_round" ? Delivery::MultiRound : t == "3d" ? Delivery::Model3d : Delivery::Body;
+            const std::string& a = w.attack_type;
+            w.attack = a == "splash" ? AttackType::Splash : a == "piercing" ? AttackType::Piercing
+                     : a == "round" ? AttackType::Round : a == "jump" ? AttackType::Jump : AttackType::Single;
+            const std::string& b = w.attribute;
+            w.attr = b == "stun" ? Attribute::Stun : b == "slow" ? Attribute::Slow : b == "poison" ? Attribute::Poison
+                   : b == "return" ? Attribute::Return : Attribute::None;
+        }
         w.speed = e.attribute("speed").as_int();
         w.curve = truthy(e.attribute("curve"));
         w.trail = truthy(e.attribute("trail"));

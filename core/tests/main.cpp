@@ -2,6 +2,8 @@
 //   ./build/pw_tests [data_dir] [stage] [seconds]
 //   ./build/pw_tests [data_dir] campaign [first] [last] [difficulty]  — стадии подряд за бота-героя
 #include <algorithm>
+#include <cmath>
+#include <map>
 #include <vector>
 #include "pw/bot.hpp"
 #include "pw/data.hpp"
@@ -20,6 +22,142 @@ static int fails = 0;
             ++fails;                                                \
         }                                                           \
     } while (0)
+
+// --- Сценарии оружия: стрелок бьёт по неподвижным манекенам в свободной точке карты ---
+struct Arena {
+    pw::World world;
+    float cx = 0, cy = 0;  // точка подальше от построек и героя
+    Arena(const pw::GameData& d, pw::ResourceLibrary& r) : world(d, r) {
+        pw::StageSetup s;
+        s.waves = false;
+        world.start(s);
+        float best = -1;
+        for (float y = 64; y < world.map().h * 32 - 64; y += 16)
+            for (float x = 64; x < world.map().w * 32 - 64; x += 16) {
+                float m = 1e9f;
+                for (auto& u : world.units())
+                    if (u.kind != pw::Kind::Prop || true) m = std::min(m, std::hypot(u.x - x, u.y - y) - u.size);
+                if (m > best) best = m, cx = x, cy = y;
+            }
+    }
+    int dummy(float dx, float dy) {
+        int id = world.spawn("babybear", pw::Side::Enemy, 1, cx + dx, cy + dy);
+        pw::Unit* u = world.mutable_unit(id);
+        u->attackable = u->movable = false;
+        u->hp = u->max_hp = 100000;
+        u->armor = 0;
+        return id;
+    }
+    int shooter(const char* name, int level = 1) {
+        int id = world.spawn(name, pw::Side::Player, level, cx, cy);
+        world.mutable_unit(id)->movable = false;
+        return id;
+    }
+    int lost(int id) const { const pw::Unit* u = world.unit(id); return u ? u->max_hp - u->hp : -1; }
+    // Прогнать t секунд; вернуть число попаданий по каждому id.
+    std::map<int, int> run(float t) {
+        std::map<int, int> hits;
+        for (float x = 0; x < t; x += 1.f / 60.f) {
+            world.step(1.f / 60.f);
+            for (auto& e : world.take_events())
+                if (e.type == pw::Event::Hit) ++hits[e.unit];
+        }
+        return hits;
+    }
+    const pw::Buff* buff(int id, pw::BuffType b) const {
+        for (auto& x : world.unit(id)->buffs)
+            if (x.type == b) return &x;
+        return nullptr;
+    }
+};
+
+static void weapon_scenarios(const pw::GameData& data, pw::ResourceLibrary& res) {
+    {  // piercing: копьё летит на option (35) дальше цели и бьёт всех на линии по разу
+        Arena a(data, res);
+        a.shooter("stemskewer");
+        int d1 = a.dummy(60, 0), d2 = a.dummy(80, 0), d3 = a.dummy(95, 0), off = a.dummy(60, 60);
+        auto h = a.run(1.0f);  // один выстрел (задержка 1.25 с)
+        CHECK(h[d1] == 1 && h[d2] == 1 && h[d3] == 1 && h[off] == 0);
+        std::printf("piercing: %d %d %d off=%d\n", h[d1], h[d2], h[d3], h[off]);
+    }
+    {  // splash: fruitpult, радиус option 30 + полразмера цели
+        Arena a(data, res);
+        a.shooter("fruitpult");
+        int t = a.dummy(100, 0), near = a.dummy(100, 35), far = a.dummy(100, 80);
+        auto h = a.run(1.2f);
+        CHECK(h[t] == 1 && h[near] == 1 && h[far] == 0);
+        std::printf("splash: target=%d near=%d far=%d\n", h[t], h[near], h[far]);
+    }
+    {  // body splash: flametree жжёт вокруг себя в радиусе 60 + полразмера
+        Arena a(data, res);
+        a.shooter("flametree");
+        int d1 = a.dummy(30, 0), d2 = a.dummy(-60, 0), d3 = a.dummy(0, 110);
+        auto h = a.run(0.8f);
+        CHECK(h[d1] == 1 && h[d2] == 1 && h[d3] == 0);
+        std::printf("body splash: %d %d far=%d\n", h[d1], h[d2], h[d3]);
+    }
+    {  // slow: iceshooter вешает замедление на option (2) с
+        Arena a(data, res);
+        a.shooter("iceshooter");
+        int t = a.dummy(80, 0);
+        a.run(1.2f);
+        const pw::Buff* b = a.buff(t, pw::BuffType::Slow);
+        CHECK(b && b->time > 1.0f && b->time <= 2.0f);
+        std::printf("slow: %.2f s left\n", b ? b->time : -1.f);
+    }
+    {  // poison: 12 урона в секунду 10 с
+        Arena a(data, res);
+        int s = a.shooter("poisonshooter");
+        int t = a.dummy(80, 0);
+        a.run(1.2f);
+        a.world.mutable_unit(s)->attackable = false;  // больше не стреляет
+        int before = a.lost(t);
+        auto h = a.run(11.f);
+        CHECK(h[t] >= 9 && h[t] <= 10 && a.lost(t) - before == 12 * h[t]);
+        std::printf("poison: %d ticks, %d dmg\n", h[t], a.lost(t) - before);
+    }
+    {  // return: vampireflower лечится на 15 %% нанесённого
+        Arena a(data, res);
+        int s = a.shooter("vampireflower");
+        pw::Unit* v = a.world.mutable_unit(s);
+        v->heal_hp = 0;
+        v->hp = v->max_hp / 2;
+        int hp0 = v->hp, power = v->power;
+        int t = a.dummy(30, 0);
+        a.run(0.8f);
+        CHECK(a.world.unit(s)->hp - hp0 == power * 15 / 100 && a.lost(t) == power);
+        std::printf("return: +%d hp from %d dmg\n", a.world.unit(s)->hp - hp0, a.lost(t));
+    }
+    {  // line: луч sunshooter держится option*100 мс = 1.5 с, бьёт раз в 100 мс
+        Arena a(data, res);
+        int s = a.shooter("sunshooter");
+        a.world.mutable_unit(s)->critical = 0;
+        int t = a.dummy(80, 0);
+        auto h = a.run(2.0f);
+        CHECK(h[t] == 15 && a.lost(t) == 15 * a.world.unit(s)->power);
+        std::printf("line: %d ticks\n", h[t]);
+    }
+    {  // stun: tomatocannon (сплэш со stun) оглушает на 2 с
+        Arena a(data, res);
+        int s = a.shooter("fruitpult");
+        a.world.mutable_unit(s)->weapon = data.weapon(50);
+        int t = a.dummy(100, 0);
+        a.run(1.2f);
+        const pw::Buff* b = a.buff(t, pw::BuffType::Stun);
+        CHECK(b && b->time > 1.0f && b->time <= 2.0f);
+        std::printf("stun: %.2f s left\n", b ? b->time : -1.f);
+    }
+    {  // jump: misticball перескакивает на незадетых в 200 px, option раз
+        Arena a(data, res);
+        int s = a.shooter("seedshooter");
+        a.world.mutable_unit(s)->weapon = data.weapon(39);
+        a.world.mutable_unit(s)->option = 3;
+        int d1 = a.dummy(80, 0), d2 = a.dummy(80, 90), d3 = a.dummy(80, 180), d4 = a.dummy(80, 270);
+        auto h = a.run(1.5f);
+        CHECK(h[d1] == 1 && h[d2] == 1 && h[d3] == 1 && h[d4] == 0);
+        std::printf("jump: %d %d %d %d\n", h[d1], h[d2], h[d3], h[d4]);
+    }
+}
 
 // Кампания за бота. Герой каждую стадию начинает с 1-го уровня (ObjectManager::Initialize удаляет его
 // в PlayScene::InitStage). Зачёт — бой закончился за 15 мин игры (победой или поражением).
@@ -135,6 +273,7 @@ int main(int argc, char** argv) {
     }
     CHECK(res.animation_length("leafy", "run") > 0.5f && res.animation_length("leafy", "run") < 0.6f);
 
+    weapon_scenarios(data, res);
     if (stage == "campaign")
         return run_campaign(data, res, argc > 3 ? std::atoi(argv[3]) : 1, argc > 4 ? std::atoi(argv[4]) : 30,
                             argc > 5 ? std::atoi(argv[5]) : 0);

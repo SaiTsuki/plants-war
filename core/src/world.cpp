@@ -93,8 +93,10 @@ void World::setup_from_unit_data(Unit& u, const UnitData& d, int level) {
     }
     u.hp = old_max > 0 ? std::max(1, u.hp * u.max_hp / old_max) : u.max_hp;
     u.mp = std::min(u.mp ? u.mp : u.max_mp, u.max_mp);
-    u.splash = float(d.weapon_option + l * d.weapon_grow_option);
+    u.option = float(d.weapon_option + l * d.weapon_grow_option);
     u.weapon = data_.weapon(d.weapon_id);
+    // Unit::UpdateUnitData: у оружия с атрибутом return option идёт в вампиризм (+0xb8).
+    u.lifesteal = u.weapon && u.weapon->attr == Attribute::Return ? int(u.option) : 0;
     u.exp_reward = d.exp;
     u.attackable = true;
     u.movable = true;
@@ -107,7 +109,7 @@ void World::setup_from_tower(Unit& u, const TowerData& t) {
     u.delay = t.delay / 1000.f;
     u.range = float(t.range);
     u.heal_hp = t.heal_hp;
-    u.splash = float(t.weapon_option);
+    u.option = float(t.weapon_option);
     u.weapon = data_.weapon(t.weapon_id);
     u.exp_reward = t.exp;
     u.attackable = true;
@@ -117,8 +119,9 @@ bool World::start(const StageSetup& setup) {
     setup_ = setup;
     units_.clear();
     projectiles_.clear();
+    beams_.clear();
     events_.clear();
-    next_id_ = next_proj_ = 1;
+    next_id_ = next_proj_ = next_beam_ = 1;
     hero_ = player_holy_ = enemy_holy_ = -1;
     time_ = 0;
     result_ = 0;
@@ -252,7 +255,16 @@ const Mission* World::mission() const {
     return &stage_.missions[std::clamp(setup_.difficulty, 0, int(stage_.missions.size()) - 1)];
 }
 
+int World::spawn(const std::string& name, Side side, int level, float x, float y) {
+    const UnitData* d = data_.unit(name);
+    if (!d) return -1;
+    Kind kind = side == Side::Player ? Kind::Npc : Kind::Enemy;
+    Unit* u = spawn_mobile(kind, side, *d, level, x, y);
+    return u ? u->id : -1;
+}
+
 void World::spawn_queued(float dt) {
+    if (!setup_.waves) return;
     if (npc_queue_.empty() && enemy_queue_.empty()) {
         regen_timer_ += dt;
         if (regen_timer_ >= kRegenPeriod) {
@@ -396,16 +408,36 @@ void World::move_towards(Unit& u, float gx, float gy, float dt) {
 }
 
 void World::fire(Unit& u) {
+    // AttackableUnit::Attack: body бьёт сразу, остальное создаёт Weapon.
     Unit* t = get(u.target);
     if (!t || t->state == State::Dead) return;
     const WeaponData* w = u.weapon;
     if (w && !w->start_sound.empty()) push(Event::Sound, u.id, 0, u.x, u.y, w->start_sound);
     push(Event::Shot, u.id, t->id, u.x, u.y);
-    bool instant = !w || w->type == "body" || w->speed <= 0;
-    bool area = w && (w->attack_type == "splash" || w->attack_type == "round") && u.splash > 0;
-    if (instant) {
-        if (area) splash_damage(&u, u.side, t->x, t->y, u.splash, u.power, u.critical, w);
-        else deal_damage(&u, *t, u.power, u.critical, w);
+    if (!w || w->delivery == Delivery::Body) {
+        if (w && w->attack == AttackType::Splash) {
+            // Вокруг себя, радиус option; урон без атакующего — без крита и вампиризма.
+            damage_radius(u.side, u.x, u.y, u.option, u.power, w, nullptr);
+        } else {
+            undergo(&u, *t, u.power, w ? w->damage_effect_name : std::string("hit"));
+        }
+        if (w && !w->end_sound.empty()) push(Event::Sound, t->id, 0, t->x, t->y, w->end_sound);
+        return;
+    }
+    float reach = u.size * 0.5f + u.range;  // Weapon+0xb0
+    if (w->delivery == Delivery::Line) {
+        Beam b;
+        b.id = next_beam_++;
+        b.owner = u.id;
+        b.target = t->id;
+        b.side = u.side;
+        b.weapon = w;
+        b.x0 = u.x, b.y0 = u.y, b.x1 = t->x, b.y1 = t->y;
+        b.duration = u.option * 0.1f;  // Weapon::SetStatus: option * 100 мс
+        b.tick = 0.1f;                 // +0xa8 = -100: первый удар сразу
+        b.damage = u.power;
+        beams_.push_back(b);
+        u.beam = b.id;
         return;
     }
     Projectile p;
@@ -418,38 +450,158 @@ void World::fire(Unit& u) {
     p.sy = p.y = u.y;
     p.sz = p.z = u.kind == Kind::Tower ? 40.f : kUnitHeight;
     p.tx = t->x, p.ty = t->y, p.tz = kUnitHeight;
-    p.speed = float(w->speed);
+    p.speed = float(std::max(1, w->speed));
     p.damage = u.power;
-    p.critical = u.critical;
-    p.splash = area ? u.splash : 0;
+    p.option = u.option;
+    p.reach = reach;
+    if (w->delivery == Delivery::Effect) {
+        // Эффект в точке цели: урон сразу (Weapon::SetStatus, case 6).
+        p.x = p.tx, p.y = p.ty;
+        weapon_hit(p, &u);
+        return;
+    }
+    if (w->delivery == Delivery::Drop) {
+        // Свободный параметр: падает на цель сверху (точное смещение старта в SetStatus не разобрано).
+        p.sx = p.x = t->x - 40.f, p.sy = p.y = t->y - 40.f, p.sz = p.z = 240.f;
+    }
+    if (w->attack == AttackType::Piercing) {
+        // Weapon::SetStatus: конец пути = старт + (цель - старт) * (option / длина + 1) — на option дальше цели.
+        float len = std::max(1.f, dist(p.sx, p.sy, p.tx, p.ty));
+        float k = p.option / len + 1.f;
+        p.tx = p.sx + (p.tx - p.sx) * k;
+        p.ty = p.sy + (p.ty - p.sy) * k;
+        p.target = -1;
+        p.pierce_x = p.x, p.pierce_y = p.y;
+    }
     projectiles_.push_back(p);
 }
 
-void World::deal_damage(Unit* attacker, Unit& t, int damage, int critical, const WeaponData* w) {
+void World::undergo(Unit* attacker, Unit& t, int damage, const std::string& effect) {
+    // AttackableUnit::UndergoAttack: урон минус броня (щит — вдвое), не меньше 1; вампиризм атакующего.
     if (t.state == State::Dead || t.max_hp <= 0) return;
-    int dmg = damage;
-    if (critical > 0 && int(rng_() % 100) < critical) {
-        dmg = int(dmg * kCritMul);
-        push(Event::Crit, t.id, dmg, t.x, t.y, "critical");
-    }
-    // AttackableUnit::UndergoAttack: урон минус броня, но не меньше 1.
-    dmg = std::max(1, dmg - t.armor);
+    int dmg = damage - t.armor;
+    if (has_buff(t, BuffType::Shield)) dmg /= 2;
+    dmg = std::max(1, dmg);
     t.hp -= dmg;
-    push(Event::Hit, t.id, dmg, t.x, t.y, w ? w->damage_effect_name : std::string("hit"));
-    if (w && !w->end_sound.empty()) push(Event::Sound, t.id, 0, t.x, t.y, w->end_sound);
+    push(Event::Hit, t.id, dmg, t.x, t.y, effect.empty() ? std::string("hit") : effect);
+    bool mobile = t.kind == Kind::Hero || t.kind == Kind::Npc || t.kind == Kind::Enemy || t.kind == Kind::Mercenary;
+    if (attacker && attacker->lifesteal > 0 && attacker->state != State::Dead && mobile) {
+        attacker->hp = std::min(attacker->max_hp, attacker->hp + attacker->lifesteal * dmg / 100);
+        push(Event::Effect, attacker->id, 0, attacker->x, attacker->y, "blood");
+    }
     if (t.hp <= 0) {
         t.hp = 0;
         kill(t, attacker);
     }
 }
 
-void World::splash_damage(Unit* attacker, Side side, float x, float y, float r, int damage, int critical,
-                          const WeaponData* w) {
-    if (w && !w->end_effect_name.empty()) push(Event::Effect, -1, 0, x, y, w->end_effect_name);
+void World::damage_target(Unit* owner, Unit& t, int damage, const WeaponData* w) {
+    // Weapon::DamageTarget: крит (шанс critical %, урон x1.5) только у снарядов и лучей.
+    if (owner && owner->state != State::Dead && owner->critical > 0 && int(rng_() % 100) < owner->critical) {
+        damage = int(damage * kCritMul);
+        push(Event::Crit, t.id, damage, t.x, t.y, "critical");
+    }
+    undergo(owner, t, damage, w ? w->damage_effect_name : std::string());
+    if (w && !w->end_sound.empty()) push(Event::Sound, t.id, 0, t.x, t.y, w->end_sound);
+}
+
+void World::damage_radius(Side side, float x, float y, float r, int damage, const WeaponData* w,
+                          std::vector<int>* hit) {
+    // ObjectManager::DamageToRadius: все враги, чей край в радиусе; без атакующего (ни крита, ни вампиризма).
+    // hit — уже задетые этим оружием, повторно не бьются.
+    std::vector<int> victims;
     for (auto& t : units_)
-        if (!t.removed && t.state != State::Dead && is_enemy_of(side, t.side) &&
-            dist(x, y, t.x, t.y) <= r + t.size * 0.5f)
-            deal_damage(attacker, t, damage, critical, w);
+        if (!t.removed && t.state != State::Dead && t.max_hp > 0 && is_enemy_of(side, t.side) &&
+            dist(x, y, t.x, t.y) <= r + t.size * 0.5f &&
+            !(hit && std::find(hit->begin(), hit->end(), t.id) != hit->end()))
+            victims.push_back(t.id);
+    for (int id : victims) {
+        if (hit) hit->push_back(id);
+        if (Unit* t = get(id)) undergo(nullptr, *t, damage, w ? w->damage_effect_name : std::string());
+    }
+}
+
+void World::weapon_hit(Projectile& p, Unit* owner) {
+    // Weapon::Damage по attack_type, затем Weapon::AddAttributeTarget по всем задетым.
+    const WeaponData* w = p.weapon;
+    if (w && !w->end_effect_name.empty()) push(Event::Effect, -1, 0, p.x, p.y, w->end_effect_name);
+    switch (w ? w->attack : AttackType::Single) {
+    case AttackType::Single:
+    case AttackType::Jump:
+        if (Unit* t = get(p.target); t && t->state != State::Dead) {
+            p.hit.push_back(t->id);
+            damage_target(owner, *t, p.damage, w);
+        }
+        break;
+    case AttackType::Piercing:
+        damage_radius(p.side, p.x, p.y, 8.f, p.damage, w, &p.hit);
+        break;
+    case AttackType::Splash:
+        damage_radius(p.side, p.tx, p.ty, p.option, p.damage, w, &p.hit);
+        if (w && !w->end_sound.empty()) push(Event::Sound, -1, 0, p.tx, p.ty, w->end_sound);
+        break;
+    case AttackType::Round:
+        damage_radius(p.side, p.tx, p.ty, p.reach, p.damage, w, &p.hit);
+        break;
+    }
+    add_attributes(w, p.option, p.hit);
+}
+
+void World::add_attributes(const WeaponData* w, float option, const std::vector<int>& hit) {
+    // Weapon::AddAttributeTarget: не действует на босса и святилища.
+    if (!w || w->attr == Attribute::None || w->attr == Attribute::Return) return;
+    for (int id : hit) {
+        Unit* u = get(id);
+        if (!u || u->state == State::Dead || u->kind == Kind::Boss || u->kind == Kind::Holy) continue;
+        switch (w->attr) {
+        case Attribute::Stun:  // сплэш оглушает на 2 с, остальное — на option с
+            add_buff(*u, BuffType::Stun, 0, w->attack == AttackType::Splash ? 2.f : option);
+            push(Event::Effect, u->id, 0, u->x, u->y, "stun");
+            break;
+        case Attribute::Slow:
+            add_buff(*u, BuffType::Slow, 50, option);
+            break;
+        case Attribute::Poison:  // option урона в секунду, 10 с
+            add_buff(*u, BuffType::Poison, int(option), 10.f);
+            push(Event::Effect, u->id, 0, u->x, u->y, "poison");
+            break;
+        default:
+            break;
+        }
+    }
+}
+
+void World::add_buff(Unit& u, BuffType type, int value, float time) {
+    for (auto& b : u.buffs)
+        if (b.type == type) {
+            b.time = std::max(b.time, time);
+            b.value = value;
+            return;
+        }
+    u.buffs.push_back({type, value, time});
+}
+
+bool World::has_buff(const Unit& u, BuffType type) const {
+    for (auto& b : u.buffs)
+        if (b.type == type) return true;
+    return false;
+}
+
+void World::update_buffs(Unit& u, float dt) {
+    // Unit::UpdateBuff + MoveableUnit::PreUpdate: сроки идут по реальному времени; яд — раз в секунду
+    // UndergoAttack(броня + value), т.е. ровно value урона.
+    for (auto& b : u.buffs) b.time -= dt;
+    u.buffs.erase(std::remove_if(u.buffs.begin(), u.buffs.end(), [](auto& b) { return b.time <= 0; }), u.buffs.end());
+    for (auto& b : u.buffs)
+        if (b.type == BuffType::Poison) {
+            u.poison_t += dt;
+            if (u.poison_t > 1.f) {
+                u.poison_t -= 1.f;
+                undergo(nullptr, u, u.armor + b.value, "poison");
+            }
+            return;
+        }
+    u.poison_t = 0;
 }
 
 void World::kill(Unit& u, Unit* killer) {
@@ -463,7 +615,9 @@ void World::kill(Unit& u, Unit* killer) {
                                                                          int(u.y / map_.tile_h - u.tiles_h * 0.5f),
                                                                          u.tiles_w, u.tiles_h, false);
     if (u.id == hero_) hero_respawn_ = std::sqrt(float(u.level)) * kHeroRespawnK;
-    if (u.side == Side::Enemy && killer && killer->side == Side::Player) {
+    // Enemy::SetStatus(DEAD) -> ReturnExpToHero при любой смерти зверя, кто бы (или что бы) ни убил.
+    (void)killer;
+    if (u.side == Side::Enemy && (u.kind == Kind::Enemy || u.kind == Kind::Boss)) {
         ++kills_;
         // AttackableUnit::ReturnExpToHero: опыт идёт герою, кто бы ни добил, если герой жив и
         // не дальше своего радиуса поиска (300 px). В кампании опыт делится на долю
@@ -514,7 +668,20 @@ void World::update_unit(Unit& u, float dt) {
     if (u.regen_t >= 1.f) {
         u.regen_t -= 1.f;
         u.hp = std::min(u.max_hp, u.hp + u.heal_hp);
-        u.mp = std::min(u.max_mp, u.mp + u.heal_mp);
+        u.mp = std::clamp(u.mp + u.heal_mp, 0, u.max_mp);
+        if (u.hp < 0 && u.max_hp > 0) {  // отрицательное восстановление убивает
+            u.hp = 0;
+            kill(u, nullptr);
+            return;
+        }
+    }
+    if (u.kind == Kind::Hero || u.kind == Kind::Npc || u.kind == Kind::Enemy || u.kind == Kind::Mercenary ||
+        u.kind == Kind::Boss) {
+        // MoveableUnit::PreUpdate: оглушённый стоит, замедленный живёт вдвое медленнее.
+        update_buffs(u, dt);
+        if (u.state == State::Dead) return;
+        if (has_buff(u, BuffType::Stun)) return;
+        if (has_buff(u, BuffType::Slow)) dt *= 0.5f;
     }
     if (!u.attackable) return;
 
@@ -533,8 +700,14 @@ void World::update_unit(Unit& u, float dt) {
     if (u.state == State::Attack) {
         // Удар наносится по окончании анимации атаки (AttackableUnit::AttackReady).
         if (t) u.dir = std::atan2(t->y - u.y, t->x - u.x);
+        if (u.beam >= 0) return;  // ведёт луч: атака длится, пока он жив (статус 5)
         if (u.state_time >= u.attack_len) {
-            fire(u);
+            if (!u.fired) {
+                u.fired = true;
+                fire(u);
+                if (u.beam >= 0) return;
+            }
+            u.fired = false;
             u.state = State::Idle;
             u.state_time = 0;
             u.attack_cd = u.delay;
@@ -578,32 +751,77 @@ void World::update_unit(Unit& u, float dt) {
 }
 
 void World::update_projectiles(float dt) {
-    for (auto& p : projectiles_) {
+    for (size_t i = 0; i < projectiles_.size(); ++i) {
+        Projectile& p = projectiles_[i];
         if (!p.alive) continue;
-        if (Unit* t = get(p.target); t && t->state != State::Dead) p.tx = t->x, p.ty = t->y;
+        // Weapon::Update: снаряд с целью доводится до её текущей позиции.
+        if (p.target >= 0)
+            if (Unit* t = get(p.target); t && t->state != State::Dead) p.tx = t->x, p.ty = t->y;
         float d = dist(p.x, p.y, p.tx, p.ty);
         float step = p.speed * dt;
-        if (d <= step + 1.f) {
-            p.alive = false;
-            Unit* owner = get(p.owner);
-            if (p.splash > 0) {
-                splash_damage(owner, p.side, p.tx, p.ty, p.splash, p.damage, p.critical, p.weapon);
-            } else if (Unit* t = get(p.target)) {
-                deal_damage(owner, *t, p.damage, p.critical, p.weapon);
-            }
-            continue;
+        bool arrived = d <= step + 1.f;
+        if (arrived) p.x = p.tx, p.y = p.ty;
+        else {
+            p.x += (p.tx - p.x) / d * step;
+            p.y += (p.ty - p.y) / d * step;
         }
-        p.x += (p.tx - p.x) / d * step;
-        p.y += (p.ty - p.y) / d * step;
-        p.t += dt;
-        // Навесная траектория для curve-оружия: парабола по доле пройденного пути.
+        // Пробой: по пути каждые 8 px урон в радиусе 8 (Weapon::Update, case 1/5).
+        if (p.weapon && p.weapon->attack == AttackType::Piercing)
+            while (dist(p.pierce_x, p.pierce_y, p.x, p.y) > 8.f) {
+                float l = dist(p.pierce_x, p.pierce_y, p.x, p.y);
+                p.pierce_x += (p.x - p.pierce_x) / l * 8.f;
+                p.pierce_y += (p.y - p.pierce_y) / l * 8.f;
+                damage_radius(p.side, p.pierce_x, p.pierce_y, 8.f, p.damage, p.weapon, &p.hit);
+            }
+        // Высота: дуга sin(доля пути * pi) * длина * height_rate.
         float total = dist(p.sx, p.sy, p.tx, p.ty);
-        float k = total > 1 ? 1.f - dist(p.x, p.y, p.tx, p.ty) / total : 1.f;
-        float base = p.sz + (p.tz - p.sz) * k;
-        p.z = base + ((p.weapon && p.weapon->curve) ? 4.f * total * 0.35f * k * (1 - k) : 0.f);
+        float k = total > 1 ? std::clamp(1.f - dist(p.x, p.y, p.tx, p.ty) / total, 0.f, 1.f) : 1.f;
+        float arc = p.weapon && p.weapon->curve ? std::sin(k * 3.14159f) * total * p.weapon->height_rate : 0.f;
+        p.z = p.sz + (p.tz - p.sz) * k + arc;
+        if (!arrived) continue;
+
+        Unit* owner = get(p.owner);
+        weapon_hit(p, owner);
+        // Прыжок: следующая незадетая цель в 200 px, пока прыжков меньше option.
+        if (p.weapon && p.weapon->attack == AttackType::Jump && ++p.jumps < int(p.option)) {
+            int next = -1;
+            float best = 200.f;
+            for (auto& t : units_)
+                if (!t.removed && t.state != State::Dead && t.max_hp > 0 && is_enemy_of(p.side, t.side) &&
+                    std::find(p.hit.begin(), p.hit.end(), t.id) == p.hit.end() && dist(p.x, p.y, t.x, t.y) < best)
+                    best = dist(p.x, p.y, t.x, t.y), next = t.id;
+            if (next >= 0) {
+                Projectile& q = projectiles_[i];  // weapon_hit мог добавить события, но не снаряды
+                q.target = next;
+                q.sx = q.x, q.sy = q.y, q.sz = q.z;
+                continue;
+            }
+        }
+        projectiles_[i].alive = false;
     }
     projectiles_.erase(std::remove_if(projectiles_.begin(), projectiles_.end(), [](auto& p) { return !p.alive; }),
                        projectiles_.end());
+}
+
+void World::update_beams(float dt) {
+    // Weapon::Update, case 3: луч живёт, пока живы стрелок и цель; раз в 100 мс — DamageTarget.
+    for (auto& b : beams_) {
+        Unit* o = get(b.owner);
+        Unit* t = get(b.target);
+        if (!o || !t || o->state == State::Dead || t->state == State::Dead || b.time >= b.duration) {
+            b.alive = false;
+            if (o && o->beam == b.id) o->beam = -1;
+            continue;
+        }
+        b.x0 = o->x, b.y0 = o->y, b.x1 = t->x, b.y1 = t->y;
+        b.time += dt;
+        b.tick += dt;
+        while (b.tick >= 0.1f && t->state != State::Dead) {
+            b.tick -= 0.1f;
+            damage_target(o, *t, b.damage, b.weapon);
+        }
+    }
+    beams_.erase(std::remove_if(beams_.begin(), beams_.end(), [](auto& b) { return !b.alive; }), beams_.end());
 }
 
 void World::separate(float dt) {
@@ -652,6 +870,7 @@ void World::step(float dt) {
     for (size_t i = 0; i < units_.size(); ++i)
         if (!units_[i].removed) update_unit(units_[i], dt);
     update_projectiles(dt);
+    update_beams(dt);
     separate(dt);
     holy_heal(dt);
 

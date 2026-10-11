@@ -29,8 +29,17 @@ struct TowerData {
     int weapon_id = 0, weapon_option = 0;
 };
 
+// Коды как в DataManager::LoadWeaponData (WeaponData+0x1c / +0x20 / +0x24).
+enum class Delivery { Body = 0, Bullet = 1, Line = 3, Drop = 4, EffectBullet = 5, Effect = 6, Model3d = 7,
+                      BulletEffect = 8, MultiRound = 9 };
+enum class AttackType { Single = 0, Piercing = 1, Splash = 2, Round = 3, Jump = 4 };  // "line" -> Single
+enum class Attribute { None = 0, Stun = 1, Slow = 2, Poison = 3, Return = 4 };
+
 struct WeaponData {
     int id = 0;
+    Delivery delivery = Delivery::Body;
+    AttackType attack = AttackType::Single;
+    Attribute attr = Attribute::None;
     std::string name;
     std::string type;         // body | 2d_bullet | 2d_bullet_effect | 2d_drop | 2d_multi_round | effect | effect_bullet | line
     std::string attack_type;  // single | splash | piercing | round | line | jump

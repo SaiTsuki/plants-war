@@ -32,6 +32,7 @@ public:
 
     Array get_units() const;
     Array get_projectiles() const;
+    Array get_beams() const;
     Array take_events();
     Dictionary get_map() const;
     Dictionary get_status() const;

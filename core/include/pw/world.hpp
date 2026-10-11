@@ -18,6 +18,14 @@ enum class Side { Player, Enemy, Neutral };
 enum class Kind { Hero, Npc, Enemy, Mercenary, Boss, Tower, Holy, Prop };
 enum class State { Idle, Move, Attack, Dead };
 
+// Баффы (Unit::AddBuff, ATTRIBUTE): повтор продлевает до большего срока и заменяет значение.
+enum class BuffType { Slow = 0xf, Stun = 0x10, Shield = 0x11, Berserk = 0x13, Poison = 0x19 };
+struct Buff {
+    BuffType type;
+    int value = 0;     // яд — урон за тик, замедление — % (не используется: шаг времени делится пополам)
+    float time = 0;    // осталось, с
+};
+
 struct Unit {
     int id = 0;
     Kind kind = Kind::Prop;
@@ -36,7 +44,9 @@ struct Unit {
 
     int hp = 0, max_hp = 0, mp = 0, max_mp = 0;
     int power = 0, armor = 0, critical = 0;
-    float delay = 1, range = 0, speed = 0, splash = 0;
+    float delay = 1, range = 0, speed = 0;
+    float option = 0;   // weapon_option (+рост): радиус сплэша, длина пробоя, сек. эффекта, яд, % вампиризма
+    int lifesteal = 0;  // Unit+0xb8: % урона, возвращаемый атакующему здоровьем
     int heal_hp = 0, heal_mp = 0;
     int exp_reward = 0;
     bool attackable = false, movable = false;
@@ -57,20 +67,40 @@ struct Unit {
     float path_goal_x = -1, path_goal_y = -1, repath_t = 0;
     float scan_t = 0, regen_t = 0;
     float dead_t = 0;
+    std::vector<Buff> buffs;
+    float poison_t = 0;  // MoveableUnit+0x238
+    int beam = -1;       // луч, который юнит сейчас ведёт (атака длится, пока он жив)
+    bool fired = false;  // выстрел текущей атаки уже сделан
     bool removed = false;
 };
 
+// Снаряд (Weapon с типом 2d_bullet / 2d_drop / effect_bullet ...): летит к цели или в точку.
 struct Projectile {
     int id = 0;
-    int owner = -1, target = -1;
+    int owner = -1, target = -1;  // target = -1 — летит в точку (пробивающий)
     Side side = Side::Neutral;
     const WeaponData* weapon = nullptr;
     float x = 0, y = 0, z = 0;
     float tx = 0, ty = 0, tz = 0;
     float sx = 0, sy = 0, sz = 0;  // старт — для дуги
-    float speed = 0, t = 0, total = 0;
-    int damage = 0, critical = 0;
-    float splash = 0;
+    float speed = 0;
+    int damage = 0;
+    float option = 0, reach = 0;  // Weapon+0x98 и +0xb0 (дальность + полразмера стрелка)
+    std::vector<int> hit;         // Weapon+0xd4: уже задетые (пробой, прыжки)
+    int jumps = 0;                // Weapon+0xa8
+    float pierce_x = 0, pierce_y = 0;  // где последний раз проверяли пробой (шаг 8 px)
+    bool alive = true;
+};
+
+// Луч (тип line): держится option*100 мс, раз в 100 мс бьёт цель полным уроном (Weapon::Update, case 3).
+struct Beam {
+    int id = 0;
+    int owner = -1, target = -1;
+    Side side = Side::Neutral;
+    const WeaponData* weapon = nullptr;
+    float x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+    float time = 0, duration = 0, tick = 0;
+    int damage = 0;
     bool alive = true;
 };
 
@@ -91,6 +121,7 @@ struct StageSetup {
     std::vector<int> unit_tray;  // NPC в союзной волне; пусто — подобрать по unit_point
     // Очки характеристик героя из мета-игры (награда "sp"): атака, броня, скорость, HP, MP.
     std::array<int, 5> hero_stats{};
+    bool waves = true;  // false — без волн (сценарии проверок)
 };
 
 class World {
@@ -100,11 +131,16 @@ public:
     bool start(const StageSetup& setup);
     void step(float dt);
 
+    // Поставить юнита из unit_list (сценарии проверок, позже — наёмники и предметы).
+    int spawn(const std::string& name, Side side, int level, float x, float y);
+    Unit* mutable_unit(int id) { return get(id); }
+
     void order_move(float x, float y);
     void order_attack(int unit_id);
 
     const std::vector<Unit>& units() const { return units_; }
     const std::vector<Projectile>& projectiles() const { return projectiles_; }
+    const std::vector<Beam>& beams() const { return beams_; }
     std::vector<Event> take_events() { return std::move(events_); }
     const MapData& map() const { return map_; }
     const StageData& stage() const { return stage_; }
@@ -135,9 +171,16 @@ private:
     bool in_reach(const Unit& u, const Unit& t) const;
     void move_towards(Unit& u, float gx, float gy, float dt);
     void fire(Unit& u);
-    void deal_damage(Unit* attacker, Unit& t, int damage, int critical, const WeaponData* w);
-    void splash_damage(Unit* attacker, Side side, float x, float y, float r, int damage, int critical,
-                       const WeaponData* w);
+    void undergo(Unit* attacker, Unit& t, int damage, const std::string& effect);
+    void damage_target(Unit* owner, Unit& t, int damage, const WeaponData* w);
+    void damage_radius(Side side, float x, float y, float r, int damage, const WeaponData* w,
+                       std::vector<int>* hit);
+    void weapon_hit(Projectile& p, Unit* owner);
+    void add_attributes(const WeaponData* w, float option, const std::vector<int>& hit);
+    void add_buff(Unit& u, BuffType type, int value, float time);
+    bool has_buff(const Unit& u, BuffType type) const;
+    void update_buffs(Unit& u, float dt);
+    void update_beams(float dt);
     void kill(Unit& u, Unit* killer);
     void update_projectiles(float dt);
     void separate(float dt);
@@ -154,11 +197,12 @@ private:
     Grid grid_;
     std::vector<Unit> units_;
     std::vector<Projectile> projectiles_;
+    std::vector<Beam> beams_;
     std::vector<Event> events_;
     std::mt19937 rng_{12345};
     std::string error_;
 
-    int next_id_ = 1, next_proj_ = 1;
+    int next_id_ = 1, next_proj_ = 1, next_beam_ = 1;
     int hero_ = -1, player_holy_ = -1, enemy_holy_ = -1;
     float time_ = 0;
     int result_ = 0;

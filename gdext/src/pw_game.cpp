@@ -142,6 +142,21 @@ Array PWGame::get_projectiles() const {
     return out;
 }
 
+Array PWGame::get_beams() const {
+    Array out;
+    if (!world_) return out;
+    for (auto& b : world_->beams()) {
+        Dictionary d;
+        d["id"] = b.id;
+        d["from"] = Vector2(b.x0, b.y0);
+        d["to"] = Vector2(b.x1, b.y1);
+        d["side"] = int(b.side);
+        d["resource"] = b.weapon ? gstr(b.weapon->resource) : String();
+        out.push_back(d);
+    }
+    return out;
+}
+
 Array PWGame::take_events() {
     Array out;
     if (!world_) return out;
@@ -215,6 +230,7 @@ void PWGame::_bind_methods() {
     ClassDB::bind_method(D_METHOD("order_attack", "unit_id"), &PWGame::order_attack);
     ClassDB::bind_method(D_METHOD("get_units"), &PWGame::get_units);
     ClassDB::bind_method(D_METHOD("get_projectiles"), &PWGame::get_projectiles);
+    ClassDB::bind_method(D_METHOD("get_beams"), &PWGame::get_beams);
     ClassDB::bind_method(D_METHOD("take_events"), &PWGame::take_events);
     ClassDB::bind_method(D_METHOD("get_map"), &PWGame::get_map);
     ClassDB::bind_method(D_METHOD("get_status"), &PWGame::get_status);

@@ -16,6 +16,7 @@ var game := PWGame.new()
 var models := PWModels.new()
 var views := {}  # id -> {root, parts: [Node3D], players: [AnimationPlayer], anim, kind}
 var bullets := {}  # id -> Sprite3D
+var beams := {}  # id -> MeshInstance3D (временно цилиндр; спрайт луча из .wa2 — M2)
 var zoom := 0.22
 var cam_focus := Vector2.ZERO
 var follow_hero := true
@@ -146,6 +147,7 @@ func _sync(_delta: float) -> void:
 			views[id].root.queue_free()
 			views.erase(id)
 	_sync_bullets()
+	_sync_beams()
 
 
 func _animate(v: Dictionary, u: Dictionary) -> void:
@@ -185,6 +187,37 @@ func _sync_bullets() -> void:
 		if not seen.has(id):
 			bullets[id].queue_free()
 			bullets.erase(id)
+
+
+func _sync_beams() -> void:
+	var seen := {}
+	for b in game.get_beams():
+		seen[b.id] = true
+		var m: MeshInstance3D = beams.get(b.id)
+		if m == null:
+			m = MeshInstance3D.new()
+			var cyl := CylinderMesh.new()
+			cyl.top_radius = 0.06
+			cyl.bottom_radius = 0.06
+			cyl.height = 1.0
+			var mat := StandardMaterial3D.new()
+			mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+			mat.albedo_color = Color(1.0, 0.95, 0.4) if int(b.side) == 0 else Color(1.0, 0.4, 0.3)
+			cyl.material = mat
+			m.mesh = cyl
+			add_child(m)
+			beams[b.id] = m
+		var a: Vector3 = _to3d(b.from.x, b.from.y, 20)
+		var c: Vector3 = _to3d(b.to.x, b.to.y, 12)
+		var len := a.distance_to(c)
+		if len < 0.01:
+			continue
+		m.position = (a + c) * 0.5
+		m.basis = Basis(Quaternion(Vector3.UP, (c - a) / len)) * Basis.from_scale(Vector3(1, len, 1))
+	for id in beams.keys():
+		if not seen.has(id):
+			beams[id].queue_free()
+			beams.erase(id)
 
 
 ## Ресурс оружия -> кадр снаряда: "bullet_magicball" лежит как Image/Bullet/magicball.png.
