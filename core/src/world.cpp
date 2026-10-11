@@ -23,12 +23,37 @@ constexpr int kHolyHealHp = 25, kHolyHealMp = 15;
 constexpr size_t kTraySlots = 6;        // PlayManager::EquipUnit: ячейки +0x88..+0x9c
 constexpr int kMaxNpc = 50;             // ObjectManager::CreateNpc: 50 ячеек
 constexpr float kUnitHeight = 12.f;     // высота вылета снаряда
+// Босс (ObjectManager::Initialize/Update/RegenBoss, Boss::*).
+constexpr float kBossFirst = 20.f;      // таймер босса стартует с 20000 мс
+constexpr float kBossRegenBase = 10.f, kBossRegenPerLevel = 2.f;  // пока жив: уровень*2000 + 10000 мс
+constexpr float kBossHealAt = 0.5f;     // Boss::AINormal: HP < 50 % — идти лечиться
+constexpr float kBossBackAt = 0.15f;    // недавний урон > 15 % макс. HP — отступить
+constexpr float kBossBackTime = 2.f;    // Boss::SetAI(3): 2000 мс
+constexpr float kBossHealed = 0.8f;     // AIHealMove / режим 2: HP > 80 % — обратно в бой
+constexpr float kBossHolyNear = 80.f;   // CheckClash со святилищем при лечении
+constexpr float kBossBackNear = 100.f;  // ... при отступлении
+constexpr float kBossDamageFade = 0.5f; // Boss::Update: урон -= урон * 0.0005 * мс
+// AttackableUnit::ReturnExpToBoss: опыт боссу x1 / x1.2 / x1.5 по сложности, в бесконечном режиме x1.5.
+constexpr float kBossExpMul[3] = {1.f, 1.2f, 1.5f};
+constexpr float kStuckTime = 1.f;       // AIHealMove/AIBackMove/AIFlow: 1000 мс без пути
+// Наёмник (Mercenary::*).
+constexpr float kMercNear = 65.f;       // AINormal без цели / AIFlow: держится в 65 px от героя
+constexpr float kMercLeash = 200.f;     // AINormal с целью: дальше 200 px от героя — назад
+constexpr float kMercScanMul = 1.3f;    // Mercenary::FindTarget: радиус поиска * 1.3 (double 0x3FF4CCCCCCCCCCCD)
 
 float dist(float ax, float ay, float bx, float by) { return std::hypot(bx - ax, by - ay); }
 
 bool is_enemy_of(Side a, Side b) {
     return (a == Side::Player && b == Side::Enemy) || (a == Side::Enemy && b == Side::Player);
 }
+
+// Unit::CheckClash(точка, r): точка не дальше r от края объекта.
+bool near(const Unit& u, float x, float y, float r) { return dist(u.x, u.y, x, y) <= r + u.size * 0.5f; }
+
+float hp_ratio(const Unit& u) { return u.max_hp > 0 ? float(u.hp) / float(u.max_hp) : 0.f; }
+
+// AttackableUnit::CalcExp: опыт до следующего уровня.
+int exp_next(int level) { return 49 * (2 * level + 3); }
 
 }  // namespace
 
@@ -128,6 +153,9 @@ bool World::start(const StageSetup& setup) {
     kills_ = 0;
     hero_exp_ = 0;
     hero_respawn_ = 0;
+    boss_ = merc_ = -1;
+    boss_exp_ = boss_kills_ = 0;
+    boss_regen_t_ = kBossFirst;
     wave_level_ = 0;
     waves_to_big_ = kWavesPerStampede;
     regen_timer_ = kRegenPeriod - kFirstWave;
@@ -148,6 +176,7 @@ bool World::start(const StageSetup& setup) {
         return false;
     }
     grid_.init(map_.w, map_.h, map_.tile_w);
+    boss_level_ = stage_.start_level;  // ObjectManager::CreateBoss: уровень = PlayManager+300
 
     for (auto& mo : map_.objects) {
         Kind kind = Kind::Prop;
@@ -263,6 +292,65 @@ int World::spawn(const std::string& name, Side side, int level, float x, float y
     return u ? u->id : -1;
 }
 
+int World::summon_mercenary(const std::string& name) {
+    Unit* h = get(hero_);
+    const UnitData* d = data_.unit(name);
+    if (!h || h->state == State::Dead || !d || d->type != "mercenary" || get(merc_)) return -1;
+    auto [cx, cy] = grid_.nearest_free(grid_.cell_of(h->x, h->y).first, grid_.cell_of(h->x, h->y).second);
+    auto [x, y] = grid_.center_of(cx, cy);
+    Unit* m = spawn_mobile(Kind::Mercenary, Side::Player, *d, h->level, x, y);
+    merc_ = m->id;
+    push(Event::Effect, m->id, 0, x, y, "rebirth");
+    return m->id;
+}
+
+int World::regen_boss() {
+    // ObjectManager::RegenBoss: у выхода из святилища зверей, взгляд как у святилища, полное HP.
+    const Mission* m = mission();
+    Unit* holy = get(enemy_holy_);
+    const UnitData* d = m ? data_.unit(m->boss) : nullptr;
+    if (!d || !holy || holy->state == State::Dead || get(boss_)) return -1;
+    auto [x, y] = create_pos(*holy);
+    Unit* b = spawn_mobile(Kind::Boss, Side::Enemy, *d, boss_level_, x, y);
+    b->dir = holy->dir;
+    boss_ = b->id;
+    boss_regen_t_ = boss_level_ * kBossRegenPerLevel + kBossRegenBase;
+    push(Event::Respawn, b->id, 0, x, y);
+    return b->id;
+}
+
+void World::update_boss_regen(float dt) {
+    // ObjectManager::Update: пока босс на поле (и его труп не убран), таймер держится на уровень*2 + 10 с,
+    // потом идёт обратный отсчёт.
+    if (!setup_.waves) return;
+    if (get(boss_)) {
+        boss_regen_t_ = boss_level_ * kBossRegenPerLevel + kBossRegenBase;
+        return;
+    }
+    const Mission* m = mission();
+    if (!m || m->boss.empty()) return;
+    boss_regen_t_ -= dt;
+    if (boss_regen_t_ <= 0) regen_boss();
+}
+
+void World::give_boss_exp(const Unit& dead) {
+    // AttackableUnit::ReturnExpToBoss: гибель нашего юнита (любая) в радиусе поиска живого босса;
+    // опыт юнита с множителем сложности (PlayManager+0x14), за башню — её опыт без множителя.
+    Unit* b = get(boss_);
+    if (!b || b->state == State::Dead || dist(b->x, b->y, dead.x, dead.y) > kScanRadius) return;
+    float mul = kBossExpMul[setup_.infinity ? 2 : std::clamp(setup_.difficulty, 0, 2)];
+    boss_exp_ += dead.kind == Kind::Tower ? dead.exp_reward : int(dead.exp_reward * mul);
+    // AttackableUnit::AddExp: уровень за уровнем, каждый раз полное HP/MP.
+    while (boss_exp_ >= exp_next(boss_level_)) {
+        boss_exp_ -= exp_next(boss_level_);
+        ++boss_level_;
+        if (auto* d = data_.unit(b->unit_id)) setup_from_unit_data(*b, *d, boss_level_);
+        b->hp = b->max_hp;
+        b->mp = b->max_mp;
+        push(Event::LevelUp, b->id, b->level, b->x, b->y, "levelup");
+    }
+}
+
 void World::spawn_queued(float dt) {
     if (!setup_.waves) return;
     if (npc_queue_.empty() && enemy_queue_.empty()) {
@@ -334,8 +422,7 @@ void World::order_attack(int unit_id) {
 int World::hero_exp_next() const {
     // AttackableUnit::CalcExp: ((L+2)*7)^2 - ((L+1)*7)^2 = 49 * (2L + 3).
     const Unit* h = unit(hero_);
-    int lvl = h ? h->level : setup_.hero_level;
-    return 49 * (2 * lvl + 3);
+    return exp_next(h ? h->level : setup_.hero_level);
 }
 
 bool World::in_reach(const Unit& u, const Unit& t) const {
@@ -351,6 +438,7 @@ void World::find_target(Unit& u) {
         u.forced_target = false;
     }
     float radius = u.kind == Kind::Tower ? u.range + u.size : kScanRadius;
+    if (u.kind == Kind::Mercenary) radius *= kMercScanMul;
     int best = -1;
     float best_d = 1e9f;
     for (auto& t : units_) {
@@ -358,8 +446,9 @@ void World::find_target(Unit& u) {
         float d = dist(u.x, u.y, t.x, t.y) - t.size * 0.5f;
         if (d <= radius && d < best_d) best_d = d, best = t.id;
     }
-    if (best < 0 && (u.kind == Kind::Npc || u.kind == Kind::Enemy || u.kind == Kind::Mercenary)) {
+    if (best < 0 && (u.kind == Kind::Npc || u.kind == Kind::Enemy || u.kind == Kind::Boss)) {
         // Enemy/Npc::FindTarget: нет никого рядом — идти на вражеское святилище.
+        // Наёмник (Mercenary::FindTarget) святилище не ищет — держится героя.
         best = u.side == Side::Player ? enemy_holy_ : player_holy_;
     }
     u.target = best;
@@ -480,6 +569,8 @@ void World::undergo(Unit* attacker, Unit& t, int damage, const std::string& effe
     // AttackableUnit::UndergoAttack: урон минус броня (щит — вдвое), не меньше 1; вампиризм атакующего.
     if (t.state == State::Dead || t.max_hp <= 0) return;
     int dmg = damage - t.armor;
+    // Boss::UndergoAttack: недавний урон (без учёта щита) — повод отступить.
+    if (t.kind == Kind::Boss) t.boss_damage += float(std::max(1, dmg));
     if (has_buff(t, BuffType::Shield)) dmg /= 2;
     dmg = std::max(1, dmg);
     t.hp -= dmg;
@@ -615,17 +706,26 @@ void World::kill(Unit& u, Unit* killer) {
                                                                          int(u.y / map_.tile_h - u.tiles_h * 0.5f),
                                                                          u.tiles_w, u.tiles_h, false);
     if (u.id == hero_) hero_respawn_ = std::sqrt(float(u.level)) * kHeroRespawnK;
+    // Npc/Tower/Hero::SetStatus(DEAD) -> ReturnExpToBoss.
+    if (u.side == Side::Player && (u.kind == Kind::Hero || u.kind == Kind::Npc || u.kind == Kind::Mercenary ||
+                                   u.kind == Kind::Tower))
+        give_boss_exp(u);
+    if (u.id == boss_) {
+        // Boss::SetStatus(DEAD): счётчик убитых боссов (PlayManager+0x20), эффект "bosskill".
+        ++boss_kills_;
+        push(Event::Effect, u.id, 0, u.x, u.y, "bosskill");
+    }
     // Enemy::SetStatus(DEAD) -> ReturnExpToHero при любой смерти зверя, кто бы (или что бы) ни убил.
     (void)killer;
     if (u.side == Side::Enemy && (u.kind == Kind::Enemy || u.kind == Kind::Boss)) {
         ++kills_;
         // AttackableUnit::ReturnExpToHero: опыт идёт герою, кто бы ни добил, если герой жив и
-        // не дальше своего радиуса поиска (300 px). В кампании опыт делится на долю
-        // n / (n + число стад), где n — длина списка зверей миссии: стадо удваивает зверей.
+        // не дальше своего радиуса поиска (300 px). В бесконечном режиме (PlayManager+0x10 = 0) опыт
+        // делится на долю n / (n + число стад), где n — длина списка зверей: стадо удваивает зверей.
         Unit* h = get(hero_);
         if (h && h->state != State::Dead && dist(h->x, h->y, u.x, u.y) <= kScanRadius) {
             int exp = u.exp_reward;
-            if (const Mission* m = mission(); m && !m->enemies.empty()) {
+            if (const Mission* m = mission(); setup_.infinity && m && !m->enemies.empty()) {
                 float n = float(m->enemies.size());
                 exp = int(exp * (n / (n + wave_level_)));
             }
@@ -683,13 +783,27 @@ void World::update_unit(Unit& u, float dt) {
         if (has_buff(u, BuffType::Stun)) return;
         if (has_buff(u, BuffType::Slow)) dt *= 0.5f;
     }
+    if (u.kind == Kind::Boss) u.boss_damage -= u.boss_damage * kBossDamageFade * dt;
+    if (u.kind == Kind::Mercenary) {
+        // Mercenary::Update: без живого героя наёмник погибает.
+        Unit* h = get(hero_);
+        if (!h || h->state == State::Dead) {
+            u.hp = 0;
+            kill(u, nullptr);
+            return;
+        }
+    }
     if (!u.attackable) return;
 
     u.attack_cd -= dt;
     u.scan_t -= dt;
     if (u.scan_t <= 0) {
         u.scan_t += kScanPeriod;
-        if (!(u.kind == Kind::Hero && u.has_order)) find_target(u);
+        // Сканируют все, кроме героя с приказом, босса на пути к святилищу и наёмника, догоняющего героя.
+        bool walking = (u.kind == Kind::Hero && u.has_order) ||
+                       (u.kind == Kind::Boss && (u.boss_ai == BossAi::HealMove || u.boss_ai == BossAi::BackMove)) ||
+                       (u.kind == Kind::Mercenary && u.merc_ai == MercAi::Follow);
+        if (!walking) find_target(u);
     }
     Unit* t = get(u.target);
     if (t && (t->state == State::Dead || t->removed)) {
@@ -714,6 +828,9 @@ void World::update_unit(Unit& u, float dt) {
         }
         return;
     }
+
+    if (u.kind == Kind::Boss && update_boss_ai(u, dt)) return;
+    if (u.kind == Kind::Mercenary && update_merc_ai(u, dt)) return;
 
     if (u.kind == Kind::Hero && u.has_order) {
         if (dist(u.x, u.y, u.order_x, u.order_y) < 4.f) {
@@ -748,6 +865,102 @@ void World::update_unit(Unit& u, float dt) {
         u.state = State::Idle;
         u.state_time = 0;
     }
+}
+
+bool World::update_boss_ai(Unit& u, float dt) {
+    // Boss::UpdateAI. true — ход сделан режимом, false — обычное поведение зверя (Enemy::Update).
+    Unit* holy = get(enemy_holy_);
+    if (!holy || holy->state == State::Dead) return false;
+    auto set_ai = [&](BossAi ai) {  // Boss::SetAI
+        u.boss_ai = ai;
+        u.stuck_t = 0;
+        if (ai == BossAi::Normal || ai == BossAi::Heal) u.target = -1;
+        if (ai == BossAi::BackMove) u.boss_back_t = kBossBackTime;
+        u.state = State::Idle;
+        u.state_time = 0;
+    };
+    // Шаг к святилищу; true — путь пройден до конца (MoveableUnit::Move(.., true)). Если путь кончился,
+    // а до святилища не дошли, растёт stuck_t.
+    auto walk_home = [&](float r) {
+        move_towards(u, holy->x, holy->y, dt);
+        bool done = u.path_i >= u.path.size();
+        if (done && near(*holy, u.x, u.y, r)) return true;
+        u.stuck_t = done ? u.stuck_t + dt : 0.f;
+        return false;
+    };
+    float mine = hp_ratio(u), home = hp_ratio(*holy);
+    switch (u.boss_ai) {
+    case BossAi::Normal:
+        // Boss::AINormal: отходит, только если святилищу лучше, чем ему самому.
+        if (home > mine) {
+            if (mine < kBossHealAt) {
+                set_ai(BossAi::HealMove);
+                return true;
+            }
+            if (u.boss_damage > kBossBackAt * u.max_hp) {
+                set_ai(BossAi::BackMove);
+                u.boss_damage = 0;
+                return true;
+            }
+        }
+        return false;
+    case BossAi::HealMove:  // Boss::AIHealMove
+        if (mine > kBossHealed || home < mine) {
+            set_ai(BossAi::Normal);
+        } else if (walk_home(kBossHolyNear)) {
+            set_ai(BossAi::Heal);
+        } else if (u.stuck_t > kStuckTime) {
+            u.stuck_t = 0, u.repath_t = 0;  // заново проложить путь
+        }
+        return true;
+    case BossAi::Heal: {
+        // Режим 2: стоит у святилища (оно лечит +25 HP раз в 1.5 с) и бьёт только тех, кто в досягаемости.
+        if (mine > kBossHealed) {
+            set_ai(BossAi::Normal);
+            return true;
+        }
+        if (!near(*holy, u.x, u.y, kBossHolyNear)) {
+            set_ai(BossAi::HealMove);
+            return true;
+        }
+        Unit* t = get(u.target);
+        bool attack = t && in_reach(u, *t);
+        if (attack) u.dir = std::atan2(t->y - u.y, t->x - u.x);
+        State next = attack && u.attack_cd <= 0 ? State::Attack : State::Idle;
+        if (u.state != next) u.state = next, u.state_time = 0;
+        return true;
+    }
+    case BossAi::BackMove:  // Boss::AIBackMove
+        u.boss_back_t -= dt;
+        if (u.boss_back_t <= 0 || walk_home(kBossBackNear) || u.stuck_t > kStuckTime) set_ai(BossAi::Normal);
+        return true;
+    }
+    return false;
+}
+
+bool World::update_merc_ai(Unit& u, float dt) {
+    // Mercenary::AINormal / AIFlow. true — ход сделан, false — обычный бой (Npc::Update).
+    Unit* h = get(hero_);
+    if (!h) return false;
+    if (u.merc_ai == MercAi::Normal) {
+        Unit* t = get(u.target);
+        float leash = t && t->state != State::Dead ? kMercLeash : kMercNear;
+        if (dist(u.x, u.y, h->x, h->y) <= leash) return false;
+        u.merc_ai = MercAi::Follow;
+        u.target = -1;
+    }
+    // AIFlow: идёт к герою до конца пути; дошёл и рядом — обратно в бой, сразу поиск цели (SetAI(0)).
+    // Свободный параметр: путь ведёт в самого героя, а клетки юниты пока не занимают (Unit::SetDetailMap),
+    // поэтому "дошёл" — ещё и вплотную к герою, иначе наёмник толкает его перед собой.
+    move_towards(u, h->x, h->y, dt);
+    bool done = u.path_i >= u.path.size() || dist(u.x, u.y, h->x, h->y) <= (u.size + h->size) * 0.5f;
+    if (done && near(*h, u.x, u.y, kMercNear)) {
+        u.merc_ai = MercAi::Normal;
+        find_target(u);
+    } else if (done) {
+        u.repath_t = 0;  // путь кончился, а героя нет рядом — проложить заново
+    }
+    return true;
 }
 
 void World::update_projectiles(float dt) {
@@ -853,6 +1066,14 @@ void World::holy_heal(float dt) {
     holy_pulse_t_ += dt;
     if (holy_pulse_t_ < kHolyPulse) return;
     holy_pulse_t_ -= kHolyPulse;
+    // Святилище зверей так же лечит босса: +25 HP, без MP.
+    Unit* eholy = get(enemy_holy_);
+    Unit* b = get(boss_);
+    if (eholy && b && eholy->state != State::Dead && b->state != State::Dead &&
+        dist(b->x, b->y, eholy->x, eholy->y) <= kHolyHealRadius + eholy->size * 0.5f) {
+        b->hp = std::min(b->max_hp, b->hp + kHolyHealHp);
+        push(Event::Effect, b->id, 0, b->x, b->y, "heal");
+    }
     Unit* holy = get(player_holy_);
     Unit* h = get(hero_);
     if (!holy || !h || holy->state == State::Dead || h->state == State::Dead) return;
@@ -867,6 +1088,7 @@ void World::step(float dt) {
     if (result_ != 0) dt *= 0.f;
     time_ += dt;
     spawn_queued(dt);
+    update_boss_regen(dt);
     for (size_t i = 0; i < units_.size(); ++i)
         if (!units_[i].removed) update_unit(units_[i], dt);
     update_projectiles(dt);

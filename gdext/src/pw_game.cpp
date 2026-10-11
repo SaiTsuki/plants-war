@@ -199,6 +199,14 @@ Dictionary PWGame::get_status() const {
     d["hero_exp"] = world_->hero_exp();
     d["hero_exp_next"] = world_->hero_exp_next();
     d["hero_respawn"] = world_->hero_respawn();
+    const pw::Unit* boss = world_->unit(world_->boss_id());
+    const pw::Mission* m = nullptr;
+    auto& ms = world_->stage().missions;
+    if (!ms.empty()) m = &ms.front();
+    d["boss_name"] = m ? gstr(m->boss) : String();
+    d["boss_level"] = boss && boss->state != pw::State::Dead ? boss->level : 0;
+    d["boss_respawn"] = world_->boss_respawn();
+    d["boss_kills"] = world_->boss_kills();
     return d;
 }
 

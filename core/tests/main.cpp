@@ -27,8 +27,9 @@ static int fails = 0;
 struct Arena {
     pw::World world;
     float cx = 0, cy = 0;  // точка подальше от построек и героя
-    Arena(const pw::GameData& d, pw::ResourceLibrary& r) : world(d, r) {
+    Arena(const pw::GameData& d, pw::ResourceLibrary& r, const char* stage = "stage_001") : world(d, r) {
         pw::StageSetup s;
+        s.stage = stage;
         s.waves = false;
         world.start(s);
         float best = -1;
@@ -159,6 +160,117 @@ static void weapon_scenarios(const pw::GameData& data, pw::ResourceLibrary& res)
     }
 }
 
+// Убить юнита "без убийцы" (через отрицательное восстановление, Unit::HealFromTime).
+static void doom(pw::World& w, int id) {
+    pw::Unit* u = w.mutable_unit(id);
+    u->heal_hp = -1000000;
+    u->regen_t = 1.f;
+}
+
+static const pw::Unit* holy_of(const pw::World& w, pw::Side side) {
+    for (auto& u : w.units())
+        if (u.kind == pw::Kind::Holy && u.side == side) return &u;
+    return nullptr;
+}
+
+static void boss_scenarios(const pw::GameData& data, pw::ResourceLibrary& res) {
+    const float dt = 1.f / 30.f;
+    {  // появление: ObjectManager::Initialize — таймер 20000 мс; уровень = start_level стадии
+        pw::World w(data, res);
+        pw::StageSetup s;
+        s.stage = "stage_002";
+        w.start(s);
+        float at = -1;
+        while (w.time() < 25.f && at < 0) {
+            w.step(dt);
+            if (w.unit(w.boss_id())) at = w.time();
+        }
+        const pw::Unit* b = w.unit(w.boss_id());
+        CHECK(at > 19.9f && at < 20.1f && b && b->name == "bigbear" && b->level == w.stage().start_level);
+        CHECK(std::fabs(w.boss_respawn() - (b ? b->level : 0) * 2.f - 10.f) < 0.01f);
+        std::printf("boss: %s lvl %d at %.2f s\n", b ? b->name.c_str() : "-", b ? b->level : 0, at);
+    }
+    {  // идёт лечиться при HP < 50 %, у святилища +25 HP раз в 1.5 с, при HP > 80 % — снова в бой
+        Arena a(data, res, "stage_002");
+        int id = a.world.regen_boss();
+        CHECK(id >= 0 && a.world.regen_boss() == -1);  // второй не появляется
+        pw::Unit* b = a.world.mutable_unit(id);
+        b->x = a.cx, b->y = a.cy;
+        b->hp = b->max_hp * 4 / 10;
+        b->heal_hp = 0;
+        a.world.step(dt);
+        CHECK(a.world.unit(id)->boss_ai == pw::BossAi::HealMove);
+        float reached = -1, healed = -1;
+        int hp0 = 0;
+        for (float t = 0; t < 120.f && healed < 0; t += dt) {
+            a.world.step(dt);
+            const pw::Unit* u = a.world.unit(id);
+            if (reached < 0 && u->boss_ai == pw::BossAi::Heal) reached = t, hp0 = u->hp;
+            if (reached >= 0 && u->boss_ai == pw::BossAi::Normal) healed = t;
+        }
+        const pw::Unit* u = a.world.unit(id);
+        const pw::Unit* holy = holy_of(a.world, pw::Side::Enemy);
+        CHECK(reached > 0 && healed > reached);
+        CHECK(u->hp > u->max_hp * 8 / 10 && u->hp <= u->max_hp * 8 / 10 + 25);
+        // Нужное число импульсов по 25 HP, каждые 1.5 с.
+        int pulses = (u->hp - hp0 + 24) / 25;
+        CHECK(healed - reached > (pulses - 1) * 1.5f - 0.1f && healed - reached < pulses * 1.5f + 0.1f);
+        CHECK(std::hypot(u->x - holy->x, u->y - holy->y) <= 80.f + holy->size * 0.5f);
+        std::printf("boss heal: reached %.1f s, %d -> %d HP in %.1f s\n", reached, hp0, u->hp, healed - reached);
+    }
+    {  // отступление: недавний урон > 15 % макс. HP, если святилищу лучше; 2 с к святилищу, потом в бой
+        Arena a(data, res, "stage_002");
+        int id = a.world.regen_boss();
+        pw::Unit* b = a.world.mutable_unit(id);
+        b->x = a.cx, b->y = a.cy;
+        b->hp = b->max_hp * 9 / 10;
+        b->boss_damage = b->max_hp * 0.2f;
+        a.world.step(dt);
+        CHECK(a.world.unit(id)->boss_ai == pw::BossAi::BackMove && a.world.unit(id)->boss_damage == 0);
+        float back = 0;
+        while (a.world.unit(id)->boss_ai == pw::BossAi::BackMove && back < 5.f) a.world.step(dt), back += dt;
+        CHECK(back > 1.9f && back < 2.1f);
+        std::printf("boss back: %.2f s\n", back);
+    }
+    {  // опыт босса: гибель нашего юнита в 300 px — опыт юнита (normal x1); рост уровня с полным HP
+        Arena a(data, res, "stage_002");
+        int id = a.world.regen_boss();
+        pw::Unit* b = a.world.mutable_unit(id);
+        b->x = a.cx, b->y = a.cy;
+        b->attackable = b->movable = false;
+        int lvl = b->level;
+        int n = a.world.spawn("leafmuscle", pw::Side::Player, 1, a.cx + 100, a.cy);
+        int exp = data.unit("leafmuscle")->exp;
+        a.world.mutable_unit(n)->attackable = false;
+        doom(a.world, n);
+        a.world.step(dt);
+        CHECK(!a.world.unit(n) || a.world.unit(n)->state == pw::State::Dead);
+        // уровни, которые даёт опыт юнита (normal — x1)
+        int left = exp, expect = lvl;
+        while (left >= 49 * (2 * expect + 3)) left -= 49 * (2 * expect + 3), ++expect;
+        CHECK(a.world.unit(id)->level == expect && a.world.unit(id)->hp == a.world.unit(id)->max_hp);
+        std::printf("boss exp: +%d -> lvl %d -> %d\n", exp, lvl, a.world.unit(id)->level);
+    }
+    {  // наёмник: один на бой, уровень героя; догоняет героя; гибнет вместе с ним
+        Arena a(data, res);
+        pw::Unit* h = a.world.mutable_unit(a.world.hero_id());
+        int m = a.world.summon_mercenary("leaftanker");
+        CHECK(m >= 0 && a.world.summon_mercenary("treestun") == -1);
+        CHECK(a.world.unit(m)->level == h->level && a.world.unit(m)->kind == pw::Kind::Mercenary);
+        a.world.order_move(a.cx, a.cy);
+        for (float t = 0; t < 30.f; t += dt) a.world.step(dt);
+        h = a.world.mutable_unit(a.world.hero_id());
+        const pw::Unit* mu = a.world.unit(m);
+        float gap = std::hypot(mu->x - h->x, mu->y - h->y);
+        CHECK(std::hypot(h->x - a.cx, h->y - a.cy) < 8.f && gap <= 65.f + h->size * 0.5f);
+        doom(a.world, a.world.hero_id());
+        a.world.step(dt);
+        a.world.step(dt);
+        CHECK(!a.world.unit(m) || a.world.unit(m)->state == pw::State::Dead);
+        std::printf("mercenary: gap %.0f px, dies with hero\n", gap);
+    }
+}
+
 // Кампания за бота. Герой каждую стадию начинает с 1-го уровня (ObjectManager::Initialize удаляет его
 // в PlayScene::InitStage). Зачёт — бой закончился за 15 мин игры (победой или поражением).
 // Очки характеристик: в среднем 2 за пройденную стадию (награда sp 1..3), поровну в атаку, броню и HP.
@@ -233,9 +345,10 @@ static int run_campaign(const pw::GameData& data, pw::ResourceLibrary& res, int 
         const pw::Unit* h = world.unit(world.hero_id());
         int lvl = h ? h->level : hero_level;
         const char* res_s = world.result() > 0 ? "WIN " : world.result() < 0 ? "LOSE" : "DRAW";
-        std::printf("%s up=%2d tray=%zu start_lvl=%2d %s t=%6.1f hero %2d->%2d deaths=%d kills=%d stampedes=%d\n", name,
-                    world.stage().unit_point, setup.unit_tray.size(), world.stage().start_level, res_s, world.time(), hero_level, lvl, hero_deaths, world.kills(),
-                    world.wave());
+        const pw::Unit* boss = world.unit(world.boss_id());
+        std::printf("%s up=%2d tray=%zu start_lvl=%2d %s t=%6.1f hero %2d->%2d deaths=%d kills=%d stampedes=%d boss lvl%d x%d\n",
+                    name, world.stage().unit_point, setup.unit_tray.size(), world.stage().start_level, res_s, world.time(),
+                    hero_level, lvl, hero_deaths, world.kills(), world.wave(), boss ? boss->level : 0, world.boss_kills());
         // Зачёт M1: бой доигрывается (нет ничьей = зависания). Поражения считаем, но не валим тест:
         // без скиллов и предметов (M3) часть поздних стадий честно не проходится.
         if (world.result() > 0) ++won;
@@ -274,6 +387,7 @@ int main(int argc, char** argv) {
     CHECK(res.animation_length("leafy", "run") > 0.5f && res.animation_length("leafy", "run") < 0.6f);
 
     weapon_scenarios(data, res);
+    boss_scenarios(data, res);
     if (stage == "campaign")
         return run_campaign(data, res, argc > 3 ? std::atoi(argv[3]) : 1, argc > 4 ? std::atoi(argv[4]) : 30,
                             argc > 5 ? std::atoi(argv[5]) : 0);

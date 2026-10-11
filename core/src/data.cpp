@@ -187,6 +187,7 @@ bool GameData::load_stage(const std::string& file, StageData& out) const {
         Mission ms;
         ms.level = m.attribute("level").as_int(1);
         for (auto e : m.child("enemy_list").children("enemy")) ms.enemies.push_back(e.child_value());
+        ms.boss = m.child_value("boss");
         for (auto r : m.children("reward"))
             ms.rewards.push_back({r.attribute("type").as_string(), r.attribute("rand").as_int(),
                                   r.attribute("start_count").as_int(), r.attribute("end_count").as_int(),

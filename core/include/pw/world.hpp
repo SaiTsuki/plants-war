@@ -18,6 +18,11 @@ enum class Side { Player, Enemy, Neutral };
 enum class Kind { Hero, Npc, Enemy, Mercenary, Boss, Tower, Holy, Prop };
 enum class State { Idle, Move, Attack, Dead };
 
+// Режимы ИИ босса (Boss::SetAI): обычный, идти лечиться к святилищу, лечиться у святилища, отступить на 2 с.
+enum class BossAi { Normal = 0, HealMove = 1, Heal = 2, BackMove = 3 };
+// Режимы наёмника (Mercenary::SetAI): обычный бой, догонять героя.
+enum class MercAi { Normal = 0, Follow = 1 };
+
 // Баффы (Unit::AddBuff, ATTRIBUTE): повтор продлевает до большего срока и заменяет значение.
 enum class BuffType { Slow = 0xf, Stun = 0x10, Shield = 0x11, Berserk = 0x13, Poison = 0x19 };
 struct Buff {
@@ -71,6 +76,11 @@ struct Unit {
     float poison_t = 0;  // MoveableUnit+0x238
     int beam = -1;       // луч, который юнит сейчас ведёт (атака длится, пока он жив)
     bool fired = false;  // выстрел текущей атаки уже сделан
+    BossAi boss_ai = BossAi::Normal;  // Boss+0x23c
+    float boss_back_t = 0;  // Boss+0x240: сколько ещё отступать, с
+    float boss_damage = 0;  // Boss+0x250: недавний урон, тает на 50 % в секунду
+    float stuck_t = 0;      // Boss+0x244: сколько стоим, не дойдя до святилища
+    MercAi merc_ai = MercAi::Normal;  // Mercenary+0x23c
     bool removed = false;
 };
 
@@ -122,6 +132,7 @@ struct StageSetup {
     // Очки характеристик героя из мета-игры (награда "sp"): атака, броня, скорость, HP, MP.
     std::array<int, 5> hero_stats{};
     bool waves = true;  // false — без волн (сценарии проверок)
+    bool infinity = false;  // бесконечный режим (PlayManager+0x10 = 0 — номер стадии), иначе кампания
 };
 
 class World {
@@ -133,6 +144,11 @@ public:
 
     // Поставить юнита из unit_list (сценарии проверок, позже — наёмники и предметы).
     int spawn(const std::string& name, Side side, int level, float x, float y);
+    // Наёмник-предмет (Inventory::UseItem, тип 7): один на бой, уровень героя, встаёт у героя.
+    // Возвращает id или -1, если наёмник уже есть ("already_use_mercenary") или нет героя.
+    int summon_mercenary(const std::string& name);
+    // Вызвать босса сейчас (ObjectManager::RegenBoss); -1 — у миссии нет босса или он уже на поле.
+    int regen_boss();
     Unit* mutable_unit(int id) { return get(id); }
 
     void order_move(float x, float y);
@@ -154,6 +170,10 @@ public:
     int hero_exp() const { return hero_exp_; }
     int hero_exp_next() const;
     float hero_respawn() const { return hero_respawn_; }
+    int boss_id() const { return boss_; }
+    int mercenary_id() const { return merc_; }
+    float boss_respawn() const { return boss_regen_t_; }
+    int boss_kills() const { return boss_kills_; }
     std::string error() const { return error_; }
 
 private:
@@ -168,6 +188,10 @@ private:
 
     void update_unit(Unit& u, float dt);
     void find_target(Unit& u);
+    bool update_boss_ai(Unit& u, float dt);
+    bool update_merc_ai(Unit& u, float dt);
+    void update_boss_regen(float dt);
+    void give_boss_exp(const Unit& dead);
     bool in_reach(const Unit& u, const Unit& t) const;
     void move_towards(Unit& u, float gx, float gy, float dt);
     void fire(Unit& u);
@@ -218,6 +242,10 @@ private:
     std::vector<int> npc_queue_, enemy_queue_;
 
     int hero_exp_ = 0;
+    // Босс (ObjectManager+0xc): один объект на бой, уровень и опыт сохраняются между возрождениями.
+    int boss_ = -1, boss_level_ = 1, boss_exp_ = 0, boss_kills_ = 0;
+    float boss_regen_t_ = 0;  // ObjectManager+247724
+    int merc_ = -1;           // ObjectManager+0x10
     float hero_respawn_ = 0;
     float holy_pulse_t_ = 0;  // HolyObject+0x138
 };

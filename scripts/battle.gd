@@ -32,6 +32,7 @@ var elapsed := 0.0
 @onready var info: Label = $HUD/Info
 @onready var banner: Label = $HUD/Banner
 @onready var music: AudioStreamPlayer = $Music
+var quitting := false
 
 
 func _ready() -> void:
@@ -94,7 +95,7 @@ func _process(delta: float) -> void:
 		shot_path = ""
 		await RenderingServer.frame_post_draw
 		get_viewport().get_texture().get_image().save_png(path)
-		get_tree().quit()
+		_quit()
 
 
 # --- Модели юнитов ---
@@ -283,11 +284,26 @@ func _finish(win: bool) -> void:
 	_play_music("bgm_stageclear.mp3" if win else "bgm_missionfail.mp3", false)
 	print("result: %s t=%.1f" % ["win" if win else "lose", float(game.get_status().time)])
 	if game.get_autoplay() and DisplayServer.get_name() == "headless":
-		get_tree().quit()
+		_quit()
+
+
+# Выход: сначала заглушить звук, иначе играющие потоки остаются в ObjectDB при закрытии.
+func _quit() -> void:
+	quitting = true
+	for c in get_children():
+		if c is AudioStreamPlayer:
+			c.stop()
+			c.stream = null
+	sounds.clear()
+	music.stop()
+	music.stream = null
+	# Аудиосервер отпускает воспроизведения только на следующем такте микширования.
+	await get_tree().create_timer(0.1, true, false, true).timeout
+	get_tree().quit()
 
 
 func _play_sound(name: String) -> void:
-	if name == "":
+	if name == "" or quitting:
 		return
 	var stream: AudioStream = sounds.get(name)
 	if stream == null and not sounds.has(name):
@@ -380,7 +396,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_R:
 				get_tree().reload_current_scene()
 			KEY_ESCAPE:
-				get_tree().quit()
+				_quit()
 
 
 func _spawn_marker(p: Vector2) -> void:
@@ -412,6 +428,11 @@ func _update_hud() -> void:
 			hero.mp, hero.max_mp, st.hero_exp, st.hero_exp_next])
 	if float(st.get("hero_respawn", 0.0)) > 0.0:
 		lines.append("Возрождение через %.0f с" % st.hero_respawn)
+	if str(st.get("boss_name", "")) != "":
+		if int(st.boss_level) > 0:
+			lines.append("Босс %s  Lv %d" % [st.boss_name, st.boss_level])
+		else:
+			lines.append("Босс %s через %.0f с" % [st.boss_name, st.boss_respawn])
 	if game.get_autoplay():
 		lines.append("АВТОБОЙ (A — выключить)")
 	lines.append("Время %d:%02d   Стадо %d   Убито %d" % [

@@ -86,6 +86,7 @@ struct Reward {
 struct Mission {
     int level = 1;
     std::vector<std::string> enemies;
+    std::string boss;  // зверь-босс миссии (PlayManager+0x140)
     std::vector<Reward> rewards;
     int grade1 = 0, grade2 = 0;
 };
