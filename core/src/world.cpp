@@ -42,6 +42,8 @@ constexpr float kSkillPrep = 0.15f;      // Hero::SetStatus(6): 150 мс под�
 constexpr int kSkillMaxLevel = 3;        // PlayScene::UpdateSkillTrayUI: уровень > 2 — полоса заполнена
 constexpr int kSkillPointsStart = 1;     // PlayScene::InitStage: PlayManager+0x28 = 1
 constexpr float kPassiveTime = 1.f;      // PassiveSkill::AddBuff: бафф на 1000 мс, обновляется каждый кадр
+constexpr int kStunEffect = 35;          // Weapon::AddAttributeTarget: AddBuff(stun, .., эффект 0x23 "stun")
+constexpr int kPoisonEffect = 65;        // там же: яд — эффект 0x41 ("freeze" в effect_list)
 constexpr float kCounterPause = 0.5f;    // UndergoAttack: ответный удар не чаще раза в 500 мс
 constexpr float kMultiRoundHit = 8.f;    // Weapon::Update case 9: GetTarget в радиусе 8
 // Ответный удар (Attr::Weapon): 6 снарядов из героя в точки на окружности 100 px через 60°.
@@ -652,6 +654,12 @@ void World::launch_weapon(Unit& u, const WeaponData* w, int target, float tx, fl
     p.option = option;
     p.reach = reach;
     p.max_range = skill_range;
+    // Weapon::SetStatus: start_effect — в точке цели у effect (case 6), у луча — в сцене вместе с лучом
+    // (case 3), у остальных — на стрелке.
+    if (!w->start_effect_name.empty() && w->delivery != Delivery::Line) {
+        if (w->delivery == Delivery::Effect) push(Event::Effect, -1, 0, p.tx, p.ty, w->start_effect_name);
+        else push(Event::Effect, u.id, 0, u.x, u.y, w->start_effect_name);
+    }
     if (w->delivery == Delivery::Effect || w->delivery == Delivery::BulletEffect) {
         // Эффект в точке цели (case 6) и 2d_bullet_effect (case 8): урон сразу при создании.
         p.x = p.tx, p.y = p.ty;
@@ -766,15 +774,13 @@ void World::add_attributes(const WeaponData* w, float option, const std::vector<
         if (!u || u->state == State::Dead || u->kind == Kind::Boss || u->kind == Kind::Holy) continue;
         switch (w->attr) {
         case Attribute::Stun:  // сплэш оглушает на 2 с, остальное — на option с
-            add_buff(*u, BuffType::Stun, 0, w->attack == AttackType::Splash ? 2.f : option);
-            push(Event::Effect, u->id, 0, u->x, u->y, "stun");
+            add_buff(*u, BuffType::Stun, 0, w->attack == AttackType::Splash ? 2.f : option, kStunEffect);
             break;
         case Attribute::Slow:
             add_buff(*u, BuffType::Slow, 50, option);
             break;
         case Attribute::Poison:  // option урона в секунду, 10 с
-            add_buff(*u, BuffType::Poison, int(option), 10.f);
-            push(Event::Effect, u->id, 0, u->x, u->y, "poison");
+            add_buff(*u, BuffType::Poison, int(option), 10.f, kPoisonEffect);
             break;
         default:
             break;
@@ -782,14 +788,15 @@ void World::add_attributes(const WeaponData* w, float option, const std::vector<
     }
 }
 
-Buff* World::add_buff(Unit& u, BuffType type, int value, float time) {
+Buff* World::add_buff(Unit& u, BuffType type, int value, float time, int effect) {
+    // Unit::AddBuff: новый бафф создаёт эффект на юните; у уже висящего — только время (максимум) и значение.
     for (auto& b : u.buffs)
         if (b.type == type) {
             b.time = std::max(b.time, time);
             b.value = value;
             return &b;
         }
-    u.buffs.push_back({type, value, time});
+    u.buffs.push_back({type, value, time, 0, effect});
     return &u.buffs.back();
 }
 
@@ -1261,10 +1268,8 @@ void World::cast_skill(Unit& u) {
     if (k->type == SkillType::Buff) {
         if (!k->sound.empty()) push(Event::Sound, u.id, 0, u.x, u.y, k->sound);
         // Unit::AddBuff(атрибут, value_1, value_2 секунд, эффект); у Attr::Weapon — ещё и оружие ответа.
-        Buff* b = add_buff(u, k->attr, k->v1(L), float(k->v2(L)));
+        Buff* b = add_buff(u, k->attr, k->v1(L), float(k->v2(L)), k->effect_id);
         b->weapon = k->attr == Attr::Weapon ? k->weapon_id : 0;
-        if (k->effect_id > 0)
-            if (auto* e = data_.effect(k->effect_id)) push(Event::Effect, u.id, 0, u.x, u.y, e->name);
         recalc_stats(u);
         return;
     }
@@ -1285,8 +1290,8 @@ void World::update_passives() {
         if (k->type == SkillType::MultiBuff)
             for (auto& n : units_)
                 if (!n.removed && n.kind == Kind::Npc && n.state != State::Dead && near(n, h->x, h->y, float(k->range)))
-                    add_buff(n, k->attr, v, kPassiveTime);
-        add_buff(*h, k->attr, v, kPassiveTime);
+                    add_buff(n, k->attr, v, kPassiveTime, k->effect_id);
+        add_buff(*h, k->attr, v, kPassiveTime, k->effect_id);
     }
 }
 

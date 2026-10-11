@@ -42,7 +42,65 @@ String node_path(const pw::Model& m, int idx) {
 
 bool PWModels::load(const String& data_dir) {
     root_ = str(data_dir);
+    if (!ani_.load(root_)) UtilityFunctions::push_warning("PWModels: ", String::utf8(ani_.error().c_str()));
     return res_.load(root_);
+}
+
+Dictionary PWModels::movie_info(const String& player) {
+    Dictionary d;
+    const pw::MoviePlayerDef* p = ani_.player(str(player));
+    if (!p) return d;
+    Array textures;
+    for (auto& part : p->parts)
+        if (auto a = ani_.ani(part.ani))
+            for (auto& t : a->textures) textures.push_back(texture_abs(root_ + "/" + a->dir + t));
+    d["repeat"] = p->repeat;
+    d["billboard"] = p->billboard;
+    d["length"] = ani_.player_length(p->name);
+    d["textures"] = textures;
+    return d;
+}
+
+PackedStringArray PWModels::movie_players() const {
+    PackedStringArray out;
+    for (auto& [name, d] : ani_.players()) out.push_back(String::utf8(name.c_str()));
+    return out;
+}
+
+PackedFloat32Array PWModels::movie_frame(const String& player, int tick) {
+    PackedFloat32Array out;
+    const pw::MoviePlayerDef* p = ani_.player(str(player));
+    if (!p) return out;
+    std::vector<pw::MovieSprite> sprites;
+    int base = 0;
+    for (auto& part : p->parts) {
+        auto a = ani_.ani(part.ani);
+        if (!a) continue;
+        if (auto* m = a->movie(part.movie)) {
+            sprites.clear();
+            pw::sample_movie(*m, tick, sprites);
+            for (auto& s : sprites) {
+                float v[7] = {float(base + s.tex), s.x + part.x, s.y + part.y, s.sx, s.sy, s.rot, s.alpha};
+                for (float x : v) out.push_back(x);
+            }
+        }
+        base += int(a->textures.size());
+    }
+    return out;
+}
+
+Dictionary PWModels::effect_node(const String& name) {
+    Dictionary d;
+    const pw::EffectNodeDef* e = ani_.effect(str(name));
+    if (!e) return d;
+    d["type"] = String::utf8(e->type.c_str());
+    d["active_time"] = e->active_time;
+    d["create_time"] = e->create_time;
+    d["radius"] = e->radius;
+    d["speed"] = e->speed;
+    d["texture"] = e->texture.empty() ? Ref<Texture2D>() : texture_abs(root_ + "/" + e->texture);
+    d["resource"] = String::utf8(e->resource.c_str());
+    return d;
 }
 
 bool PWModels::has(const String& instance) const { return res_.has(str(instance)); }
@@ -236,6 +294,10 @@ void PWModels::_bind_methods() {
     ClassDB::bind_method(D_METHOD("instantiate", "instance"), &PWModels::instantiate);
     ClassDB::bind_method(D_METHOD("build_ground", "map"), &PWModels::build_ground);
     ClassDB::bind_method(D_METHOD("texture", "rel_path"), &PWModels::texture);
+    ClassDB::bind_method(D_METHOD("movie_info", "player"), &PWModels::movie_info);
+    ClassDB::bind_method(D_METHOD("movie_frame", "player", "tick"), &PWModels::movie_frame);
+    ClassDB::bind_method(D_METHOD("movie_players"), &PWModels::movie_players);
+    ClassDB::bind_method(D_METHOD("effect_node", "name"), &PWModels::effect_node);
 }
 
 }  // namespace godot

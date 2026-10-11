@@ -30,6 +30,7 @@ struct Buff {
     int value = 0;     // яд — урон за тик, замедление — % (не используется: шаг времени делится пополам)
     float time = 0;    // осталось, с
     int weapon = 0;    // UNIT_BUFF+0xc: оружие ответного удара (Attr::Weapon)
+    int effect = 0;    // UNIT_BUFF+0x10: эффект на юните, живёт вместе с баффом (id из effect_list)
 };
 
 // Статы, которые пересчитывает Unit::UpdateUnitData (уровень + прибавки + баффы).
@@ -253,7 +254,7 @@ private:
                        std::vector<int>* hit);
     void weapon_hit(Projectile& p, Unit* owner);
     void add_attributes(const WeaponData* w, float option, const std::vector<int>& hit);
-    Buff* add_buff(Unit& u, BuffType type, int value, float time);
+    Buff* add_buff(Unit& u, BuffType type, int value, float time, int effect = 0);
     bool has_buff(const Unit& u, BuffType type) const;
     void update_buffs(Unit& u, float dt);
     void update_beams(float dt);

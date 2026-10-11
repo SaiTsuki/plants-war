@@ -154,6 +154,9 @@ public:
     bool load_map(const std::string& file, MapData& out) const;      // "map_01.xml"
 
     const std::map<int, UnitData>& units() const { return units_; }
+    const std::map<int, WeaponData>& weapons() const { return weapons_; }
+    const std::map<int, EffectData>& effects() const { return effects_; }
+    const EffectData* effect(const std::string& name) const;
 
 private:
     std::string root_, error_;

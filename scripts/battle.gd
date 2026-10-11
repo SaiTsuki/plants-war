@@ -15,8 +15,7 @@ const CAM_UP := 80.0
 var game := PWGame.new()
 var models := PWModels.new()
 var views := {}  # id -> {root, parts: [Node3D], players: [AnimationPlayer], anim, kind}
-var bullets := {}  # id -> Sprite3D
-var beams := {}  # id -> MeshInstance3D (временно цилиндр; спрайт луча из .wa2 — M2)
+var fx := preload("res://scripts/effects.gd").new()  # эффекты, снаряды, лучи (.wa2)
 var zoom := 0.22
 var cam_focus := Vector2.ZERO
 var follow_hero := true
@@ -58,6 +57,10 @@ func _ready() -> void:
 		return
 	game.set_autoplay(args.get("auto", "0") == "1")
 	add_child(models.build_ground(game.get_map()))
+	add_child(fx)
+	fx.setup(game, models, camera, func(id: int) -> Node3D:
+		var v: Dictionary = views.get(id, {})
+		return v.get("root") as Node3D if not v.is_empty() else null)
 	bars.draw.connect(_draw_bars)
 	_play_music("bgm.mp3", true)
 	var hero := _hero()
@@ -147,8 +150,7 @@ func _sync(_delta: float) -> void:
 		if not seen.has(id):
 			views[id].root.queue_free()
 			views.erase(id)
-	_sync_bullets()
-	_sync_beams()
+	fx.update(_delta, game.get_units(), game.get_projectiles(), game.get_beams())
 
 
 func _animate(v: Dictionary, u: Dictionary) -> void:
@@ -170,79 +172,17 @@ func _animate(v: Dictionary, u: Dictionary) -> void:
 		v.root.scale.y = maxf(0.25, v.root.scale.y - 0.02 * v.root.scale.x)
 
 
-func _sync_bullets() -> void:
-	var seen := {}
-	for p in game.get_projectiles():
-		seen[p.id] = true
-		var s: Sprite3D = bullets.get(p.id)
-		if s == null:
-			s = Sprite3D.new()
-			s.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-			s.pixel_size = 1.0 / TILE
-			s.texture = models.texture(_bullet_image(p.resource))
-			s.shaded = false
-			add_child(s)
-			bullets[p.id] = s
-		s.position = _to3d(p.x, p.y, p.z)
-	for id in bullets.keys():
-		if not seen.has(id):
-			bullets[id].queue_free()
-			bullets.erase(id)
-
-
-func _sync_beams() -> void:
-	var seen := {}
-	for b in game.get_beams():
-		seen[b.id] = true
-		var m: MeshInstance3D = beams.get(b.id)
-		if m == null:
-			m = MeshInstance3D.new()
-			var cyl := CylinderMesh.new()
-			cyl.top_radius = 0.06
-			cyl.bottom_radius = 0.06
-			cyl.height = 1.0
-			var mat := StandardMaterial3D.new()
-			mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-			mat.albedo_color = Color(1.0, 0.95, 0.4) if int(b.side) == 0 else Color(1.0, 0.4, 0.3)
-			cyl.material = mat
-			m.mesh = cyl
-			add_child(m)
-			beams[b.id] = m
-		var a: Vector3 = _to3d(b.from.x, b.from.y, 20)
-		var c: Vector3 = _to3d(b.to.x, b.to.y, 12)
-		var len := a.distance_to(c)
-		if len < 0.01:
-			continue
-		m.position = (a + c) * 0.5
-		m.basis = Basis(Quaternion(Vector3.UP, (c - a) / len)) * Basis.from_scale(Vector3(1, len, 1))
-	for id in beams.keys():
-		if not seen.has(id):
-			beams[id].queue_free()
-			beams.erase(id)
-
-
-## Ресурс оружия -> кадр снаряда: "bullet_magicball" лежит как Image/Bullet/magicball.png.
-func _bullet_image(resource: String) -> String:
-	var dir := ProjectSettings.globalize_path(DATA_DIR) + "/Image/Bullet/"
-	for n in [resource, resource.trim_prefix("bullet_")]:
-		if n != "" and FileAccess.file_exists(dir + n + ".png"):
-			return "Image/Bullet/%s.png" % n
-	return "Image/Bullet/seed.png"
-
-
 # --- События: цифры урона, звуки, итог боя ---
 
 func _handle_events() -> void:
 	for e in game.take_events():
+		fx.on_event(e)
 		match e.type:
 			"hit":
 				_float_text(str(e.value), Vector2(e.x, e.y), Color(1, 0.9, 0.3))
-			"crit":
-				_float_text("CRITICAL", Vector2(e.x, e.y), Color(1, 0.4, 0.2))
 			"sound":
 				_play_sound(e.name)
 			"level_up":
-				_float_text("LEVEL UP!", Vector2(e.x, e.y), Color(0.5, 1, 0.5))
 				_play_sound("effect_levelup")
 			"big_wave":
 				_announce(game.text("wave"))
@@ -291,14 +231,16 @@ func _finish(win: bool) -> void:
 func _quit() -> void:
 	quitting = true
 	for c in get_children():
-		if c is AudioStreamPlayer:
+		if c is AudioStreamPlayer and c != music:
 			c.stop()
 			c.stream = null
+			c.queue_free()
 	sounds.clear()
 	music.stop()
 	music.stream = null
-	# Аудиосервер отпускает воспроизведения только на следующем такте микширования.
-	await get_tree().create_timer(0.1, true, false, true).timeout
+	# Аудиосервер отпускает воспроизведения только на следующих тактах микширования.
+	set_process(false)
+	await get_tree().create_timer(0.3, true, false, true).timeout
 	get_tree().quit()
 
 

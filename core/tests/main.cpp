@@ -5,6 +5,7 @@
 #include <cmath>
 #include <map>
 #include <vector>
+#include "pw/ani.hpp"
 #include "pw/bot.hpp"
 #include "pw/data.hpp"
 #include "pw/model.hpp"
@@ -12,6 +13,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <string>
 
 static int fails = 0;
@@ -427,6 +429,65 @@ static void skill_scenarios(const pw::GameData& data, pw::ResourceLibrary& res) 
     }
 }
 
+// --- 2D-анимации .wa2 и списки ресурсов ---
+static void ani_scenarios(const std::string& root, const pw::GameData& data) {
+    int files = 0, movies = 0;
+    for (auto& e : std::filesystem::recursive_directory_iterator(root))
+        if (e.path().extension() == ".wa2") {
+            pw::Ani a;
+            std::string err;
+            bool ok = pw::load_wa2(e.path().string(), a, err);
+            if (!ok) std::printf("  %s\n", err.c_str());
+            CHECK(ok);
+            ++files;
+            movies += int(a.movies.size());
+        }
+    CHECK(files == 43);
+
+    pw::AniLibrary lib;
+    CHECK(lib.load(root));
+    int broken = 0;
+    for (auto& [name, d] : lib.players())
+        for (auto& part : d.parts) {
+            auto a = lib.ani(part.ani);
+            if (!a || !a->movie(part.movie)) {
+                std::printf("  movieplayer %s: нет %s/%s\n", name.c_str(), part.ani.c_str(), part.movie.c_str());
+                ++broken;
+            }
+        }
+    CHECK(broken == 0);
+    // effect_list: movie — movieplayer, effect — узел effect_list ресурсов.
+    // В данных оригинала нет effect_shield и effect_flame2 (ResourceManager::CreateMoviePlayer: "Can't find").
+    std::vector<std::string> missing;
+    for (auto& [id, e] : data.effects()) {
+        if (e.type == "movie" && !lib.player(e.resource)) missing.push_back(e.resource);
+        if (e.type == "effect") CHECK(lib.effect(e.resource));
+    }
+    CHECK(missing == std::vector<std::string>({"effect_shield", "effect_flame2"}));
+    // Снаряды: 2d_bullet и т.п. — movieplayer по resource оружия, effect_bullet и line — эффект по имени.
+    for (auto& [id, w] : data.weapons())
+        if (w.resource.rfind("bullet_", 0) == 0) CHECK(lib.player(w.resource));
+
+    CHECK(lib.player_length("effect_blast") == 28);  // 14 кадров × 2
+    auto fx = lib.ani("effect_ani");
+    const pw::AniMovie* lv = fx ? fx->movie("levelup") : nullptr;
+    CHECK(lv && lv->fps == 30 && lv->width == 480 && lv->height == 320);
+    if (lv) {
+        std::vector<pw::MovieSprite> out;
+        pw::sample_movie(*lv, 0, out);
+        CHECK(out.size() == 1 && out[0].y == 5.f && out[0].sy == 0.f && out[0].alpha == 0.f);
+        out.clear();
+        pw::sample_movie(*lv, 8, out);  // второй ключ с 4-го кадра: y = -15, alpha 1 -> 0
+        CHECK(out.size() == 1 && out[0].y == -15.f && out[0].alpha == 1.f);
+    }
+    if (auto* b = fx ? fx->movie("berserker") : nullptr) {
+        std::vector<pw::MovieSprite> out;
+        pw::sample_movie(*b, 2, out);  // слои 1 и 3 (второй стартует с 3-го кадра), третий — первым
+        CHECK(out.size() == 2 && out[0].rot > 0.f && out[1].sx < 1.f);
+    }
+    std::printf("wa2: %d files, %d movies, %zu movieplayers\n", files, movies, lib.players().size());
+}
+
 // Кампания за бота. Герой каждую стадию начинает с 1-го уровня (ObjectManager::Initialize удаляет его
 // в PlayScene::InitStage). Зачёт — бой закончился за 15 мин игры (победой или поражением).
 // Очки характеристик: в среднем 2 за пройденную стадию (награда sp 1..3), поровну в атаку, броню и HP.
@@ -542,6 +603,7 @@ int main(int argc, char** argv) {
     }
     CHECK(res.animation_length("leafy", "run") > 0.5f && res.animation_length("leafy", "run") < 0.6f);
 
+    ani_scenarios(root, data);
     weapon_scenarios(data, res);
     boss_scenarios(data, res);
     skill_scenarios(data, res);

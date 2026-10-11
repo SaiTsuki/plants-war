@@ -218,6 +218,12 @@ const EffectData* GameData::effect(int id) const {
     return it == effects_.end() ? nullptr : &it->second;
 }
 
+const EffectData* GameData::effect(const std::string& name) const {
+    for (auto& [id, e] : effects_)
+        if (e.name == name) return &e;
+    return nullptr;
+}
+
 const ObjectInfo* GameData::object(const std::string& name) const {
     auto it = objects_.find(name);
     return it == objects_.end() ? nullptr : &it->second;

@@ -4,6 +4,7 @@
 // "вниз по карте" = +Z, к зрителю. Это отражение: обход треугольников меняется на противоположный.
 #pragma once
 
+#include "pw/ani.hpp"
 #include "pw/model.hpp"
 
 #include <godot_cpp/classes/material.hpp>
@@ -11,6 +12,8 @@
 #include <godot_cpp/classes/ref_counted.hpp>
 #include <godot_cpp/classes/texture2d.hpp>
 #include <godot_cpp/variant/dictionary.hpp>
+#include <godot_cpp/variant/packed_float32_array.hpp>
+#include <godot_cpp/variant/packed_string_array.hpp>
 #include <godot_cpp/variant/string.hpp>
 
 #include <map>
@@ -31,6 +34,16 @@ public:
     // Текстура по пути от data/ (кэшируется).
     Ref<Texture2D> texture(const String& rel_path);
 
+    // 2D-ролики .wa2 (movieplayer из *_resourcelist.xml).
+    // {repeat, billboard, length — тики по 17 мс, textures — Array[Texture2D]}; пусто, если нет.
+    Dictionary movie_info(const String& player);
+    PackedStringArray movie_players() const;  // все movieplayer из списков ресурсов
+    // Кадр: по 7 чисел на спрайт в порядке отрисовки — номер текстуры в textures, x, y (экранные оси,
+    // Y вниз), масштаб x, y, поворот (° по часовой), прозрачность.
+    PackedFloat32Array movie_frame(const String& player, int tick);
+    // Узел effect_list ресурсов: {type, active_time, create_time, radius, speed, texture, resource}.
+    Dictionary effect_node(const String& name);
+
 protected:
     static void _bind_methods();
 
@@ -40,6 +53,7 @@ private:
 
     std::string root_;
     pw::ResourceLibrary res_;
+    pw::AniLibrary ani_;
     std::map<std::string, Ref<Texture2D>> textures_;
     std::map<std::string, Ref<Material>> materials_;
 };

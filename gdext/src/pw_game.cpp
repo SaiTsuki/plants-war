@@ -120,6 +120,13 @@ Array PWGame::get_units() const {
         d["max_mp"] = u.max_mp;
         d["level"] = u.level;
         d["target"] = u.target;
+        // Эффекты баффов (Unit::AddBuff); при гибели снимаются (Unit::RemoveAllBuffEffect).
+        PackedStringArray effects;
+        if (u.state != pw::State::Dead)
+            for (auto& b : u.buffs)
+                if (b.effect > 0)
+                    if (auto* e = data_.effect(b.effect)) effects.push_back(gstr(e->name));
+        d["effects"] = effects;
         out.push_back(d);
     }
     return out;
@@ -152,6 +159,11 @@ Array PWGame::get_beams() const {
         d["to"] = Vector2(b.x1, b.y1);
         d["side"] = int(b.side);
         d["resource"] = b.weapon ? gstr(b.weapon->resource) : String();
+        // Weapon::SetStatus case 3: start_effect у стрелка и damage_effect у цели живут вместе с лучом.
+        d["start_effect"] = b.weapon ? gstr(b.weapon->start_effect_name) : String();
+        d["end_effect"] = b.weapon ? gstr(b.weapon->damage_effect_name) : String();
+        d["owner"] = b.owner;
+        d["target"] = b.target;
         out.push_back(d);
     }
     return out;
@@ -265,6 +277,16 @@ String PWGame::text(const String& id) const { return gstr(data_.text(str(id))); 
 
 String PWGame::error() const { return gstr(error_); }
 
+Dictionary PWGame::get_effect(const String& name) const {
+    Dictionary d;
+    const pw::EffectData* e = data_.effect(std::string(name.utf8().get_data()));
+    if (!e) return d;
+    d["type"] = gstr(e->type);
+    d["target"] = gstr(e->target);
+    d["resource"] = gstr(e->resource);
+    return d;
+}
+
 void PWGame::_bind_methods() {
     ClassDB::bind_method(D_METHOD("load", "data_dir"), &PWGame::load);
     ClassDB::bind_method(D_METHOD("start", "stage", "hero_unit_id", "difficulty"), &PWGame::start);
@@ -286,6 +308,7 @@ void PWGame::_bind_methods() {
     ClassDB::bind_method(D_METHOD("get_status"), &PWGame::get_status);
     ClassDB::bind_method(D_METHOD("get_heroes"), &PWGame::get_heroes);
     ClassDB::bind_method(D_METHOD("text", "id"), &PWGame::text);
+    ClassDB::bind_method(D_METHOD("get_effect", "name"), &PWGame::get_effect);
     ClassDB::bind_method(D_METHOD("error"), &PWGame::error);
 }
 

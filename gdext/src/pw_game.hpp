@@ -44,6 +44,8 @@ public:
     Dictionary get_map() const;
     Dictionary get_status() const;
     Array get_heroes() const;
+    // effect_list: {type: movie|effect|model, target: damage|attack|info|null, resource}; пусто — нет такого.
+    Dictionary get_effect(const String& name) const;
     String text(const String& id) const;
     String error() const;
 
