@@ -29,6 +29,14 @@ func start_battle(stage_num: int, diff: int) -> void:
 	get_tree().change_scene_to_file("res://scenes/battle.tscn")
 
 
+## Подготовка к бою (герой, отряд) выбранной стадии.
+func to_setting(stage_num: int, diff: int) -> void:
+	from_map = false
+	stage = stage_num
+	difficulty = diff
+	get_tree().change_scene_to_file("res://scenes/setting.tscn")
+
+
 func to_worldmap() -> void:
 	from_map = false
 	get_tree().change_scene_to_file("res://scenes/worldmap.tscn")

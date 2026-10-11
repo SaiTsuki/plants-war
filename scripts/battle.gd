@@ -66,7 +66,13 @@ func _ready() -> void:
 		zoom = float(args.zoom)
 	if args.has("speed"):
 		Engine.time_scale = float(args.speed)
-	if not game.start(stage, hero_unit_id, difficulty):
+	var started := false
+	if Session.from_map:
+		game.select_stage(Session.stage, Session.difficulty)
+		started = game.start_from_progress()
+	else:
+		started = game.start(stage, hero_unit_id, difficulty)
+	if not started:
 		_fatal("Стадия не запустилась: " + game.error())
 		return
 	game.set_autoplay(args.get("auto", "0") == "1")
@@ -299,9 +305,9 @@ func _on_result_button(name: String) -> void:
 		"retry":
 			get_tree().reload_current_scene()
 		"next":
-			# После победы прогресс уже стоит на следующей стадии (normal).
+			# После победы прогресс уже стоит на следующей стадии (normal): к её подготовке.
 			var p: Dictionary = game.get_progress()
-			Session.start_battle(int(p.stage), int(p.difficulty))
+			Session.to_setting(int(p.stage), int(p.difficulty))
 
 
 # Выход: сначала заглушить звук, иначе играющие потоки остаются в ObjectDB при закрытии.

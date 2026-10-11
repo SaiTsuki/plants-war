@@ -40,6 +40,9 @@ func _ready() -> void:
 	# --play=N[,сложность] — бой стадии N как с карты мира, с итогами в сохранение.
 	var args := OS.get_cmdline_user_args()
 	for a in args:
+		if a.begins_with("--setting-shot="):
+			(func(): Session.to_setting(1, 0)).call_deferred()
+			return
 		if a.begins_with("--play="):
 			var v := a.trim_prefix("--play=").split(",")
 			(func(): Session.start_battle(int(v[0]), int(v[1]) if v.size() > 1 else 0)).call_deferred()
@@ -177,7 +180,7 @@ func _on_button(name: String) -> void:
 
 func _start() -> void:
 	game.save_progress(Session.save_path())
-	Session.start_battle(stage, difficulty)
+	Session.to_setting(stage, difficulty)
 
 
 func _process(delta: float) -> void:

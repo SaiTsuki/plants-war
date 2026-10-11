@@ -53,6 +53,15 @@ bool GameData::load(const std::string& root) {
         units_[u.id] = std::move(u);
     }
 
+    if (!open(doc, root + "/Data/price_list.xml", error_)) return false;
+    auto prices = [&](const char* list, const char* item, std::vector<Price>& out) {
+        for (auto e : doc.child("price_list").child(list).children(item))
+            out.push_back({truthy(e.attribute("leaf")), e.attribute("price").as_int()});
+    };
+    prices("unit_slot_list", "slot", prices_.unit_slot);
+    prices("once_standby_list", "standby", prices_.once_standby);
+    prices("all_standby_list", "standby", prices_.all_standby);
+
     if (!open(doc, root + "/Data/tower_list.xml", error_)) return false;
     for (auto e : doc.child("tower_table").children("tower")) {
         TowerData t;
@@ -172,7 +181,11 @@ bool GameData::load(const std::string& root) {
         auto& m = strings_[e.attribute("id").as_string()];
         for (auto a : e.attributes()) {
             std::string n = a.name();
-            if (n.rfind("str_", 0) == 0) m[n.substr(4)] = a.as_string();
+            if (n.rfind("str_", 0) != 0) continue;
+            // Переносы в таблице записаны текстом "\n" (TextBox оригинала разбирает их сам).
+            std::string v = a.as_string();
+            for (size_t i = 0; (i = v.find("\\n", i)) != std::string::npos;) v.replace(i, 2, "\n");
+            m[n.substr(4)] = v;
         }
     }
     return true;

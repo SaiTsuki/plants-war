@@ -571,7 +571,7 @@ static void progress_scenarios(const pw::GameData& data) {
 
     // Сохранение туда-обратно.
     p.items[3] = 4;
-    p.hero_stats = {1, 2, 3, 4, 5};
+    p.hero_stats[1] = {1, 2, 3, 4, 5};
     std::string path = (std::filesystem::temp_directory_path() / "pw_progress_test.xml").string();
     CHECK(p.save(path));
     pw::Progress r;
@@ -580,6 +580,50 @@ static void progress_scenarios(const pw::GameData& data) {
     CHECK(r.hero_stats == p.hero_stats && r.record(5).best == p.record(5).best && r.record(5).grade == p.record(5).grade);
     CHECK(r.stage_open(6, 0) && r.stage_open(5, 2) && !r.stage_open(7, 0));
     std::filesystem::remove(path);
+
+    // Подготовка к бою (SettingScene): герои, характеристики, отряд, PLANT POINTS.
+    {
+        pw::Progress q;
+        CHECK(data.prices().unit_slot.size() == 3 && data.prices().unit_slot[0].price == 100 &&
+              data.prices().once_standby[2].price == 2500 && data.prices().all_standby[0].leaf);
+        CHECK(q.hero_unlocked(1) && !q.hero_unlocked(2) && q.select_hero(2) == "error_condition");
+        CHECK(q.unlock_hero(data, 2) == "no_gold");  // quickleafy: 5000 gold, без условий
+        q.gold = 6000;
+        CHECK(q.unlock_hero(data, 2) == "" && q.gold == 1000 && q.select_hero(2) == "" && q.hero == 2);
+        q.gold = 99999;
+        CHECK(q.unlock_hero(data, 3) == "error_condition");  // spearleafy: 5 прохождений normal
+        CHECK(q.add_stat(2, pw::HeroStat::Hp) == "no_stat");
+        q.sp = 12;
+        for (int i = 0; i < 12; ++i) q.add_stat(2, pw::HeroStat::Hp);
+        CHECK(q.stats(2)[3] == 10 && q.sp == 2 && q.stats(1)[3] == 0);  // предел 10, лишние очки целы
+        // Отряд: leafblower (2 очка) уже стоит; seedshooter (103, 300 gold, 2 очка) — после покупки.
+        CHECK(q.unit_points_used(data) == 2 && q.equip_unit(data, 103, 4) == "error_condition");
+        CHECK(q.unlock_unit(data, 103) == "" && q.equip_unit(data, 103, 4) == "");
+        CHECK(q.check_start(data, 4) == "");  // ячейка свободна, но очков нет
+        CHECK(q.unlock_unit(data, 111) == "" && q.equip_unit(data, 111, 4) == "unit_point_full");
+        q.stage = 5;
+        CHECK(q.buy_standby(data, false) == "" && q.gold == 99999 - 300 - 500 - 600);
+        CHECK(q.standby_bonus() == 1 && q.equip_unit(data, 111, 5) == "" && q.tray_units().size() == 3);
+        CHECK(q.unlock_unit(data, 102) == "" && q.equip_unit(data, 102, 9) == "unit_tray_full");
+        CHECK(q.buy_unit_slot(data) == "no_leaf");
+        q.leaf = 1000;
+        CHECK(q.buy_unit_slot(data) == "" && q.leaf == 900 && q.unit_slots == 4);
+        CHECK(q.buy_standby(data, true) == "" && q.buy_standby(data, true) == "" &&
+              q.buy_standby(data, true) == "plantspoint_max" && q.standby_bonus() == 3);
+        q.unequip_unit(0);
+        CHECK(q.tray_units() == std::vector<int>({103, 111}));
+        q.stage = 6;  // докупка "на стадию" не переходит на другие
+        CHECK(q.standby_bonus() == 2);
+        std::string path2 = (std::filesystem::temp_directory_path() / "pw_progress_test2.xml").string();
+        CHECK(q.save(path2));
+        pw::Progress r2;
+        CHECK(r2.load(path2) && r2.stats(2) == q.stats(2) && r2.tray == q.tray && r2.unit_slots == 4 &&
+              r2.standby_all == 2 && r2.record(5).standby[0] == 1 && r2.heroes == q.heroes && r2.units == q.units);
+        std::filesystem::remove(path2);
+        pw::Progress empty;
+        empty.unequip_unit(0);
+        CHECK(empty.check_start(data, 2) == "unit_zero");
+    }
 
     std::vector<pw::WorldmapStage> wm;
     CHECK(data.load_worldmap(wm) && wm.size() == 100 && wm[0].num == 1 && wm[0].x == -120 && wm[0].y == 432);

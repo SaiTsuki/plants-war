@@ -1,5 +1,7 @@
 #include "pw_game.hpp"
 
+#include <algorithm>
+#include <cstdio>
 #include <filesystem>
 
 #include <godot_cpp/core/class_db.hpp>
@@ -74,7 +76,26 @@ bool PWGame::start(const String& stage, int hero_unit_id, int difficulty) {
     s.stage = str(stage);
     s.hero_unit_id = hero_unit_id;
     s.difficulty = difficulty;
-    s.hero_stats = progress_.hero_stats;
+    s.hero_stats = progress_.stats(hero_unit_id);
+    bot_ = pw::HeroBot{};
+    if (!world_->start(s)) {
+        error_ = world_->error();
+        world_.reset();
+        return false;
+    }
+    return true;
+}
+
+bool PWGame::start_from_progress() {
+    char name[32];
+    std::snprintf(name, sizeof name, "stage_%03d", progress_.stage);
+    world_ = std::make_unique<pw::World>(data_, res_);
+    pw::StageSetup s;
+    s.stage = name;
+    s.hero_unit_id = progress_.hero;
+    s.difficulty = progress_.difficulty;
+    s.hero_stats = progress_.stats(progress_.hero);
+    s.unit_tray = progress_.tray_units();
     bot_ = pw::HeroBot{};
     if (!world_->start(s)) {
         error_ = world_->error();
@@ -340,6 +361,28 @@ Dictionary PWGame::get_progress() const {
     Dictionary items;
     for (auto [id, n] : p.items) items[id] = n;
     d["items"] = items;
+    d["unit_slots"] = p.unit_slots;
+    Array tray;
+    for (int id : p.tray) tray.push_back(id);
+    d["tray"] = tray;
+    d["standby_all"] = p.standby_all;
+    d["standby_once"] = p.record(p.stage).standby[p.difficulty];
+    d["standby_bonus"] = p.standby_bonus();
+    d["unit_points_used"] = p.unit_points_used(data_);
+    d["stage_points"] = stage_points();
+    auto price_list = [&](const std::vector<pw::Price>& v) {
+        Array a;
+        for (auto& x : v) {
+            Dictionary e;
+            e["leaf"] = x.leaf;
+            e["price"] = x.price;
+            a.push_back(e);
+        }
+        return a;
+    };
+    d["price_unit_slot"] = price_list(data_.prices().unit_slot);
+    d["price_once_standby"] = price_list(data_.prices().once_standby);
+    d["price_all_standby"] = price_list(data_.prices().all_standby);
     return d;
 }
 
@@ -362,6 +405,62 @@ Array PWGame::get_worldmap() const {
     }
     return out;
 }
+
+Array PWGame::get_catalog(const String& type) const {
+    std::vector<const pw::UnitData*> list;
+    std::string t = str(type);
+    for (auto& [id, u] : data_.units())
+        if (u.type == t) list.push_back(&u);
+    std::sort(list.begin(), list.end(), [](auto a, auto b) { return a->order < b->order; });
+    Array out;
+    for (const pw::UnitData* u : list) {
+        Dictionary d;
+        d["id"] = u->id;
+        d["name"] = gstr(u->name);
+        d["title"] = gstr(data_.text("unit_name_" + std::to_string(u->id)));
+        d["comment"] = gstr(data_.text((t == "player" ? "hero_info_" : "unit_info_") + std::to_string(u->id)));
+        d["cost"] = u->cost;
+        d["leaf"] = u->leaf;
+        d["normal"] = u->normal;
+        d["hard"] = u->hard;
+        d["hell"] = u->hell;
+        d["unit_point"] = u->unit_point;
+        d["power"] = u->power;
+        d["armor"] = u->armor;
+        d["speed"] = u->speed;
+        d["hp"] = u->hp;
+        d["mp"] = u->mp;
+        d["unlocked"] = t == "player" ? progress_.hero_unlocked(u->id) : progress_.unit_unlocked(u->id);
+        out.push_back(d);
+    }
+    return out;
+}
+
+Array PWGame::get_hero_stats(int hero_id) const {
+    Array out;
+    for (int v : progress_.stats(hero_id)) out.push_back(v);
+    return out;
+}
+
+int PWGame::stage_points() const {
+    char name[32];
+    std::snprintf(name, sizeof name, "stage_%03d", progress_.stage);
+    pw::StageData sd;
+    return data_.load_stage(name, sd) ? sd.unit_point : 0;
+}
+
+String PWGame::unlock_hero(int id) { return gstr(progress_.unlock_hero(data_, id)); }
+String PWGame::select_hero(int id) { return gstr(progress_.select_hero(id)); }
+String PWGame::add_stat(int hero_id, int stat) {
+    if (stat < 0 || stat > 4) return "error_condition";
+    return gstr(progress_.add_stat(hero_id, pw::HeroStat(stat)));
+}
+String PWGame::unlock_unit(int id) { return gstr(progress_.unlock_unit(data_, id)); }
+String PWGame::equip_unit(int id) { return gstr(progress_.equip_unit(data_, id, stage_points())); }
+void PWGame::unequip_unit(int slot) { progress_.unequip_unit(slot); }
+String PWGame::buy_unit_slot() { return gstr(progress_.buy_unit_slot(data_)); }
+String PWGame::buy_standby(bool all_stages) { return gstr(progress_.buy_standby(data_, all_stages)); }
+String PWGame::check_start() const { return gstr(progress_.check_start(data_, stage_points())); }
 
 Dictionary PWGame::finish_stage(int stage, int difficulty) {
     Dictionary d;
@@ -418,6 +517,19 @@ void PWGame::_bind_methods() {
     ClassDB::bind_method(D_METHOD("select_stage", "stage", "difficulty"), &PWGame::select_stage);
     ClassDB::bind_method(D_METHOD("get_worldmap"), &PWGame::get_worldmap);
     ClassDB::bind_method(D_METHOD("finish_stage", "stage", "difficulty"), &PWGame::finish_stage);
+    ClassDB::bind_method(D_METHOD("start_from_progress"), &PWGame::start_from_progress);
+    ClassDB::bind_method(D_METHOD("get_catalog", "type"), &PWGame::get_catalog);
+    ClassDB::bind_method(D_METHOD("get_hero_stats", "hero_id"), &PWGame::get_hero_stats);
+    ClassDB::bind_method(D_METHOD("stage_points"), &PWGame::stage_points);
+    ClassDB::bind_method(D_METHOD("unlock_hero", "id"), &PWGame::unlock_hero);
+    ClassDB::bind_method(D_METHOD("select_hero", "id"), &PWGame::select_hero);
+    ClassDB::bind_method(D_METHOD("add_stat", "hero_id", "stat"), &PWGame::add_stat);
+    ClassDB::bind_method(D_METHOD("unlock_unit", "id"), &PWGame::unlock_unit);
+    ClassDB::bind_method(D_METHOD("equip_unit", "id"), &PWGame::equip_unit);
+    ClassDB::bind_method(D_METHOD("unequip_unit", "slot"), &PWGame::unequip_unit);
+    ClassDB::bind_method(D_METHOD("buy_unit_slot"), &PWGame::buy_unit_slot);
+    ClassDB::bind_method(D_METHOD("buy_standby", "all_stages"), &PWGame::buy_standby);
+    ClassDB::bind_method(D_METHOD("check_start"), &PWGame::check_start);
 }
 
 }  // namespace godot

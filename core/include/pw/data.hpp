@@ -131,6 +131,17 @@ struct StageData {
     std::vector<Mission> missions;  // по сложности: normal, hard, hell
 };
 
+// price_list: цены ячеек отряда и PLANT POINTS (num — какая по счёту покупка, с 1).
+struct Price {
+    bool leaf = false;
+    int price = 0;
+};
+struct PriceList {
+    std::vector<Price> unit_slot;     // 4-я, 5-я, 6-я ячейка отряда
+    std::vector<Price> once_standby;  // +1 PLANT POINTS на этой стадии и сложности
+    std::vector<Price> all_standby;   // +1 PLANT POINTS на всех стадиях
+};
+
 // Точка стадии на карте мира (worldmap_data): смещение от центра листа по X и сверху по Y, px.
 struct WorldmapStage {
     int num = 0;
@@ -160,6 +171,7 @@ public:
     bool load_map(const std::string& file, MapData& out) const;      // "map_01.xml"
     // WorldmapScene::LoadWorldmapData: 100 стадий, по 50 на лист карты.
     bool load_worldmap(std::vector<WorldmapStage>& out) const;
+    const PriceList& prices() const { return prices_; }
 
     const std::map<int, UnitData>& units() const { return units_; }
     const std::map<int, WeaponData>& weapons() const { return weapons_; }
@@ -178,6 +190,7 @@ private:
     std::map<int, int> boss_skills_;
     std::map<std::string, ObjectInfo> objects_;
     std::map<std::string, std::map<std::string, std::string>> strings_;
+    PriceList prices_;
 };
 
 }  // namespace pw

@@ -33,7 +33,11 @@ void Progress::reset() {
     heroes = {1};
     units = {101};
     items.clear();
-    hero_stats = {};
+    hero_stats.clear();
+    unit_slots = 3;
+    tray.fill(-1);
+    tray[0] = 101;  // союзник leafblower открыт с начала — сразу в отряде (свободный параметр)
+    standby_all = 0;
     infinity_best = 0;
     stages_ = {};
     stages_[0].open = true;  // InitData: this[367] = 1
@@ -150,7 +154,15 @@ bool Progress::save(const std::string& path) const {
     p.append_attribute("infinity_best") = infinity_best;
     root.append_child("heroes").text() = join(heroes).c_str();
     root.append_child("units").text() = join(units).c_str();
-    root.append_child("hero_stats").text() = join({hero_stats.begin(), hero_stats.end()}).c_str();
+    p.append_attribute("unit_slots") = unit_slots;
+    p.append_attribute("standby_all") = standby_all;
+    root.append_child("tray").text() = join({tray.begin(), tray.end()}).c_str();
+    auto hs = root.append_child("hero_stats");
+    for (auto& [id, st] : hero_stats) {
+        auto e = hs.append_child("hero");
+        e.append_attribute("id") = id;
+        e.append_attribute("stats") = join({st.begin(), st.end()}).c_str();
+    }
     auto it = root.append_child("items");
     for (auto [id, n] : items) {
         if (n <= 0) continue;
@@ -161,7 +173,7 @@ bool Progress::save(const std::string& path) const {
     auto st = root.append_child("stages");
     for (int i = 0; i < kStages; ++i) {
         const StageRecord& r = stages_[i];
-        if (!r.open && !r.grade[0]) continue;
+        if (!r.open && !r.grade[0] && r.standby == std::array<int, 3>{}) continue;
         auto e = st.append_child("stage");
         e.append_attribute("num") = i + 1;
         e.append_attribute("open") = r.open;
@@ -169,6 +181,7 @@ bool Progress::save(const std::string& path) const {
         e.append_attribute("hell_open") = r.hell_open;
         e.append_attribute("grade") = join({r.grade[0], r.grade[1], r.grade[2]}).c_str();
         e.append_attribute("best") = join({r.best.begin(), r.best.end()}).c_str();
+        if (r.standby != std::array<int, 3>{}) e.append_attribute("standby") = join({r.standby.begin(), r.standby.end()}).c_str();
     }
     // Как SavePlayData: сначала во временный файл, потом подмена — сохранение не бьётся при сбое записи.
     std::string tmp = path + ".tmp";
@@ -199,8 +212,17 @@ bool Progress::load(const std::string& path) {
     infinity_best = p.attribute("infinity_best").as_int();
     if (auto v = split(root.child_value("heroes")); !v.empty()) heroes = v;
     if (auto v = split(root.child_value("units")); !v.empty()) units = v;
-    auto hs = split(root.child_value("hero_stats"));
-    for (size_t i = 0; i < hs.size() && i < hero_stats.size(); ++i) hero_stats[i] = hs[i];
+    unit_slots = std::clamp(p.attribute("unit_slots").as_int(3), 3, kTraySize);
+    standby_all = std::clamp(p.attribute("standby_all").as_int(), 0, kStandbyMax);
+    if (auto t = split(root.child_value("tray")); !t.empty()) {
+        tray.fill(-1);
+        for (size_t i = 0; i < t.size() && i < tray.size(); ++i) tray[i] = t[i];
+    }
+    for (auto e : root.child("hero_stats").children("hero")) {
+        auto v = split(e.attribute("stats").as_string());
+        HeroStats& st = hero_stats[e.attribute("id").as_int()];
+        for (size_t i = 0; i < v.size() && i < st.size(); ++i) st[i] = std::clamp(v[i], 0, kStatMax);
+    }
     for (auto e : root.child("items").children("item")) items[e.attribute("id").as_int()] = e.attribute("count").as_int();
     for (auto e : root.child("stages").children("stage")) {
         int n = e.attribute("num").as_int();
@@ -211,12 +233,137 @@ bool Progress::load(const std::string& path) {
         r.hell_open = e.attribute("hell_open").as_bool();
         auto g = split(e.attribute("grade").as_string());
         auto b = split(e.attribute("best").as_string());
+        auto sb = split(e.attribute("standby").as_string());
         for (size_t i = 0; i < 3; ++i) {
             if (i < g.size()) r.grade[i] = uint8_t(std::clamp(g[i], 0, 3));
             if (i < b.size()) r.best[i] = b[i];
+            if (i < sb.size()) r.standby[i] = std::clamp(sb[i], 0, kStandbyMax);
         }
     }
     return true;
+}
+
+// --- Подготовка к бою ---
+
+bool Progress::pay(bool leaf_currency, int price, std::string& err) {
+    int& wallet = leaf_currency ? leaf : gold;
+    if (wallet < price) {
+        err = leaf_currency ? "no_leaf" : "no_gold";
+        return false;
+    }
+    wallet -= price;
+    return true;
+}
+
+bool Progress::hero_unlocked(int id) const { return std::find(heroes.begin(), heroes.end(), id) != heroes.end(); }
+
+bool Progress::unit_unlocked(int id) const { return std::find(units.begin(), units.end(), id) != units.end(); }
+
+std::string Progress::unlock_hero(const GameData& d, int id) {
+    const UnitData* u = d.unit(id);
+    if (!u || u->type != "player" || hero_unlocked(id)) return "error_condition";
+    if (clears(0) < u->normal || clears(1) < u->hard || clears(2) < u->hell) return "error_condition";
+    std::string err;
+    if (!pay(u->leaf, u->cost, err)) return err;
+    heroes.push_back(id);
+    return "";
+}
+
+std::string Progress::select_hero(int id) {
+    if (!hero_unlocked(id)) return "error_condition";
+    hero = id;
+    return "";
+}
+
+const HeroStats& Progress::stats(int hero_id) const {
+    static const HeroStats zero{};
+    auto it = hero_stats.find(hero_id);
+    return it == hero_stats.end() ? zero : it->second;
+}
+
+std::string Progress::add_stat(int hero_id, HeroStat st) {
+    if (sp < 1) return "no_stat";
+    int& v = hero_stats[hero_id][int(st)];
+    if (v >= kStatMax) return "";  // предел: кнопка молчит, очко не тратится
+    ++v;
+    --sp;
+    return "";
+}
+
+std::string Progress::unlock_unit(const GameData& d, int id) {
+    const UnitData* u = d.unit(id);
+    if (!u || u->type != "npc" || unit_unlocked(id)) return "error_condition";
+    std::string err;
+    if (!pay(u->leaf, u->cost, err)) return err;
+    units.push_back(id);
+    return "";
+}
+
+int Progress::standby_bonus() const {
+    int once = stage >= 1 && stage <= kStages ? record(stage).standby[difficulty] : 0;
+    return std::min(kStandbyMax, once + standby_all);
+}
+
+int Progress::unit_points_used(const GameData& d) const {
+    int n = 0;
+    for (int i = 0; i < unit_slots; ++i)
+        if (const UnitData* u = tray[i] >= 0 ? d.unit(tray[i]) : nullptr) n += u->unit_point;
+    return n;
+}
+
+std::string Progress::equip_unit(const GameData& d, int id, int stage_points) {
+    const UnitData* u = d.unit(id);
+    if (!u || !unit_unlocked(id)) return "error_condition";
+    if (std::find(tray.begin(), tray.begin() + unit_slots, id) != tray.begin() + unit_slots) return "";
+    int slot = -1;
+    for (int i = 0; i < unit_slots && slot < 0; ++i)
+        if (tray[i] < 0) slot = i;
+    if (slot < 0) return "unit_tray_full";
+    if (stage_points + standby_bonus() < unit_points_used(d) + u->unit_point) return "unit_point_full";
+    tray[slot] = id;
+    return "";
+}
+
+void Progress::unequip_unit(int slot) {
+    if (slot >= 0 && slot < kTraySize) tray[slot] = -1;
+}
+
+std::string Progress::buy_unit_slot(const GameData& d) {
+    const auto& list = d.prices().unit_slot;
+    size_t n = size_t(unit_slots - 3);  // SettingScene: price_list slot num = PlayManager+0x30 − 2
+    if (unit_slots >= kTraySize || n >= list.size()) return "error_condition";
+    std::string err;
+    if (!pay(list[n].leaf, list[n].price, err)) return err;
+    ++unit_slots;
+    return "";
+}
+
+std::string Progress::buy_standby(const GameData& d, bool all_stages) {
+    int& once = record(stage).standby[difficulty];
+    if (once + standby_all >= kStandbyMax) return "plantspoint_max";
+    const auto& list = all_stages ? d.prices().all_standby : d.prices().once_standby;
+    size_t n = size_t(all_stages ? standby_all : once);
+    if (n >= list.size()) return "plantspoint_max";
+    std::string err;
+    if (!pay(list[n].leaf, list[n].price, err)) return err;
+    ++(all_stages ? standby_all : once);
+    return "";
+}
+
+std::string Progress::check_start(const GameData& d, int stage_points) const {
+    int used = unit_points_used(d);
+    if (used == 0) return "unit_zero";
+    bool empty = false;
+    for (int i = 0; i < unit_slots; ++i) empty = empty || tray[i] < 0;
+    if (empty && used + 1 <= stage_points + standby_bonus()) return "more_unit";
+    return "";
+}
+
+std::vector<int> Progress::tray_units() const {
+    std::vector<int> out;
+    for (int i = 0; i < unit_slots; ++i)
+        if (tray[i] >= 0) out.push_back(tray[i]);
+    return out;
 }
 
 }  // namespace pw

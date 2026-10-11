@@ -121,18 +121,25 @@ func to_screen(p: Vector2) -> Vector2:
 var fills := {}
 
 
-func set_fill(name: String, r: Rect2, color: Color) -> void:
-	fills[name] = {"rect": r, "color": color}
+## after — имя элемента, сразу после которого рисовать (над ним, но под следующими); пусто — под всей раскладкой.
+func set_fill(name: String, r: Rect2, color: Color, after := "") -> void:
+	fills[name] = {"rect": r, "color": color, "after": after}
+
+
+func _draw_fill(f: Dictionary, s: float) -> void:
+	var r: Rect2 = f.rect
+	if r.size.x <= 0.0 or r.size.y <= 0.0:
+		return
+	var p := to_screen(r.position - Vector2(VW, VH) * 0.5)
+	draw_set_transform(Vector2.ZERO)
+	draw_rect(Rect2(p, r.size * s), f.color)
 
 
 func _draw() -> void:
 	var s := ui_scale()
 	for f in fills.values():
-		var r: Rect2 = f.rect
-		if r.size.x <= 0.0 or r.size.y <= 0.0:
-			continue
-		var p := to_screen(r.position - Vector2(VW, VH) * 0.5)
-		draw_rect(Rect2(p, r.size * s), f.color)
+		if str(f.after) == "":
+			_draw_fill(f, s)
 	for e in items:
 		if not e.visible:
 			continue
@@ -143,6 +150,9 @@ func _draw() -> void:
 			var mv := _movie_of(e)
 			if mv != "":
 				_draw_movie(mv, int(e.tick), origin, s)
+		for f in fills.values():
+			if str(f.after) == e.name:
+				_draw_fill(f, s)
 	draw_set_transform(Vector2.ZERO)
 
 
@@ -166,6 +176,14 @@ func _draw_text(e: Dictionary, origin: Vector2, s: float) -> void:
 	if bool(e.system_font) or font.is_empty():
 		var fnt: Font = _bold_font if bool(e.bold) else ThemeDB.fallback_font
 		var fs := maxi(1, int(round(float(e.size) * 1.25 * s)))
+		var w := float(e.get("width", 0)) * s
+		if w > 0.0 and fnt.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x > w:
+			# Поле с шириной (TextBox width): перенос по словам.
+			var msz := fnt.get_multiline_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, w, fs)
+			var mat := _aligned(e, origin, msz)
+			draw_set_transform(Vector2.ZERO)
+			draw_multiline_string(fnt, mat + Vector2(0, fnt.get_ascent(fs)), text, HORIZONTAL_ALIGNMENT_LEFT, w, fs, -1, col)
+			return
 		var sz := fnt.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, fs)
 		var at := _aligned(e, origin, sz)
 		draw_set_transform(Vector2.ZERO)

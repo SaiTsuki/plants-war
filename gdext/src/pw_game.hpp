@@ -58,6 +58,21 @@ public:
     Dictionary get_progress() const;
     void select_stage(int stage, int difficulty);
     Array get_worldmap() const;  // [{num, x, y}]
+    // Бой выбранной в прогрессе стадии: герой, его характеристики и отряд — из прогресса.
+    bool start_from_progress();
+    // Подготовка к бою (SettingScene): каталог героев и союзников, действия; "" — успех, иначе id строки.
+    Array get_catalog(const String& type) const;  // "player" | "npc", по order
+    Array get_hero_stats(int hero_id) const;
+    int stage_points() const;  // PLANT POINTS выбранной стадии (<unit_point>)
+    String unlock_hero(int id);
+    String select_hero(int id);
+    String add_stat(int hero_id, int stat);
+    String unlock_unit(int id);
+    String equip_unit(int id);
+    void unequip_unit(int slot);
+    String buy_unit_slot();
+    String buy_standby(bool all_stages);
+    String check_start() const;
     // Итог текущего боя кампании (stage — номер стадии): начисления и данные для экрана результатов.
     Dictionary finish_stage(int stage, int difficulty);
 
