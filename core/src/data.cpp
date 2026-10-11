@@ -62,6 +62,45 @@ bool GameData::load(const std::string& root) {
     prices("once_standby_list", "standby", prices_.once_standby);
     prices("all_standby_list", "standby", prices_.all_standby);
 
+    // DataManager: item_list.dat (тип по строке, время ×1000 в мс — здесь в секундах).
+    if (!open(doc, root + "/Data/item_list.xml", error_)) return false;
+    static const std::map<std::string, ItemType> item_types = {
+        {"hp_potion", ItemType::HpPotion}, {"mp_potion", ItemType::MpPotion}, {"regen_hero", ItemType::RegenHero},
+        {"regen_npc", ItemType::RegenNpc}, {"recall", ItemType::Recall}, {"short_skill", ItemType::ShortSkill},
+        {"mercenary", ItemType::Mercenary}, {"all_potion", ItemType::AllPotion},
+        {"clear_potion", ItemType::ClearPotion}, {"delay_up", ItemType::DelayUp}, {"speed_up", ItemType::SpeedUp},
+        {"critical_up", ItemType::CriticalUp}, {"skill_up", ItemType::SkillUp}, {"tower_up", ItemType::TowerUp},
+        {"npc_lv_up", ItemType::NpcLvUp}, {"build", ItemType::Build}, {"exp_up", ItemType::ExpUp},
+        {"heal_npc", ItemType::HealNpc}};
+    for (auto e : doc.child("item_table").children("item")) {
+        ItemData it;
+        it.id = e.attribute("id").as_int();
+        it.name = e.attribute("name").as_string();
+        it.leaf = std::string(e.attribute("leaf").as_string()) == "true";
+        it.cost = e.attribute("cost").as_int();
+        it.time = e.attribute("time").as_float();
+        auto t = item_types.find(e.attribute("type").as_string());
+        it.type = t == item_types.end() ? ItemType::None : t->second;
+        it.value = e.attribute("value").as_int();
+        items_[it.id] = it;
+    }
+    if (!open(doc, root + "/Data/shop_list.xml", error_)) return false;
+    auto shop = [&](const char* list, std::vector<ShopEntry>& out) {
+        for (auto e : doc.child("shop_table").child(list).children("item")) {
+            ShopEntry s;
+            std::string type = e.attribute("type").as_string();
+            s.kind = type == "sp" ? ShopKind::Sp : type == "gold" ? ShopKind::Gold : ShopKind::Item;
+            s.count = e.attribute("count").as_int();
+            s.leaf = std::string(e.attribute("leaf").as_string()) == "true";
+            s.cost = e.attribute("cost").as_int();
+            s.discount = e.attribute("discount_per").as_int();
+            if (s.kind == ShopKind::Item && !(s.item = item(e.attribute("item_id").as_int()))) continue;
+            out.push_back(s);
+        }
+    };
+    shop("item_list", shop_items_);
+    shop("gold_list", shop_gold_);
+
     if (!open(doc, root + "/Data/tower_list.xml", error_)) return false;
     for (auto e : doc.child("tower_table").children("tower")) {
         TowerData t;
@@ -204,6 +243,11 @@ const UnitData* GameData::unit(const std::string& name) const {
 const TowerData* GameData::tower(const std::string& name) const {
     auto it = towers_.find(name);
     return it == towers_.end() ? nullptr : &it->second;
+}
+
+const ItemData* GameData::item(int id) const {
+    auto it = items_.find(id);
+    return it == items_.end() ? nullptr : &it->second;
 }
 
 const SkillData* GameData::skill(int id) const {

@@ -21,6 +21,13 @@ var ui_top: UiView  # раскладки оригинала (UI/*.xml)
 var ui_bottom: UiView
 var ui_wave: UiView
 var ui_result: UiView  # итоги боя с карты мира: complete_ui (ClearUI) или failure_ui (GameoverUI)
+var ui_regen: UiView  # полоса возрождения героя (hero_regen_ui) со свитком возрождения
+var ui_popup: UiView  # сообщения и вопросы (popup_ui)
+var inventory: Control  # окно предметов (scripts/inventory.gd)
+var shop: Control       # магазин (scripts/shop.gd)
+var items_info := {}
+var _popup_ok := Callable()
+var menu_pause := false  # пауза на время окна предметов/магазина
 var outcome := {}
 var paused := false
 var zoom := 0.22
@@ -88,6 +95,13 @@ func _ready() -> void:
 	if hero:
 		cam_focus = Vector2(hero.x, hero.y)
 	_sync(0.0)
+	# --open=inventory|shop: окно предметов сразу (снимки для проверки).
+	match str(args.get("open", "")):
+		"inventory":
+			_open_inventory()
+		"shop":
+			_open_inventory()
+			shop.open("item")
 
 
 func _cmdline() -> Dictionary:
@@ -397,7 +411,13 @@ func _unit_at(screen: Vector2) -> int:
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
 		var hit := false
-		for ui: UiView in [ui_result, ui_bottom, ui_top]:
+		if ui_popup and ui_popup.visible:
+			if event.pressed:
+				ui_popup.press(event.position)
+			else:
+				ui_popup.release(event.position)
+			return
+		for ui: UiView in [ui_result, ui_regen, ui_bottom, ui_top]:
 			if ui and ui.visible and (ui.press(event.position) if event.pressed else ui.release(event.position)):
 				hit = true
 				break
@@ -429,6 +449,10 @@ func _unhandled_input(event: InputEvent) -> void:
 					# Скилл с целью — по зверю под курсором, иначе в точку под курсором.
 					var mouse := get_viewport().get_mouse_position()
 					game.use_skill(slot, _unit_at(mouse), _ground_point(mouse))
+			KEY_5, KEY_6, KEY_7:
+				_use_quick(event.keycode - KEY_5)
+			KEY_I:
+				_open_inventory()
 			KEY_H:
 				game.train_hero(true)
 			KEY_J:
@@ -446,6 +470,9 @@ func _unhandled_input(event: InputEvent) -> void:
 				if ui_result:
 					_on_result_button("next" if ui_result.by_name.has("next") else "retry")
 			KEY_ESCAPE:
+				if ui_popup and ui_popup.visible:
+					_on_popup("cancel")
+					return
 				# С карты мира — назад на карту (бой не засчитывается, как "out_map" оригинала).
 				if Session.from_map:
 					Session.to_worldmap()
@@ -477,6 +504,7 @@ func _update_hud() -> void:
 	var hero := _hero()
 	var lines := PackedStringArray()
 	_update_ui(st, hero)
+	_update_regen_ui(st)
 	if float(st.get("hero_respawn", 0.0)) > 0.0:
 		lines.append("Возрождение через %.0f с" % st.hero_respawn)
 	if str(st.get("boss_name", "")) != "":
@@ -505,6 +533,24 @@ func _update_hud() -> void:
 	var points := game.get_skill_points()
 	if points > 0:
 		lines.append("Очки навыка: %d (Shift+1..4 — скилл, H — +10 HP, J — +5 MP)" % points)
+	# Быстрые ячейки предметов (5–7) и действующие эликсиры.
+	var quick: Array = game.get_progress().get("quick", [0, 0, 0])
+	var qline := PackedStringArray()
+	for i in 3:
+		var id := int(quick[i])
+		if id <= 0:
+			continue
+		var t := "%d %s x%d" % [i + 5, str(items_info.get(id, {}).get("title", "?")), _item_count(id)]
+		var cd: float = game.item_cooldown(id)
+		if cd > 0.0:
+			t += " %.0fс" % cd
+		qline.append(t)
+	var timers: Dictionary = game.get_item_timers()
+	for k in timers:
+		if float(timers[k]) > 0.0:
+			qline.append("%s %.0fс" % [k, timers[k]])
+	if qline.size() > 0:
+		lines.append("   ".join(qline) + "   (I — предметы)")
 	if game.get_autoplay():
 		lines.append("АВТОБОЙ (A — выключить)")
 	if paused:
@@ -525,6 +571,31 @@ func _setup_ui() -> void:
 	for ui in [ui_top, ui_bottom]:
 		if ui:
 			ui.pressed.connect(_on_ui_button)
+	ui_regen = _make_ui("hero_regen_ui")
+	if ui_regen:
+		ui_regen.visible = false
+		ui_regen.pressed.connect(_on_regen_button)
+	ui_popup = _make_ui("popup_ui")
+	if ui_popup:
+		ui_popup.visible = false
+		ui_popup.pressed.connect(_on_popup)
+		hud.move_child(ui_popup, -1)  # окно — над панелями боя
+	for it in game.get_items():
+		items_info[int(it.id)] = it
+	# Окна предметов поверх HUD: магазин — над инвентарём.
+	inventory = preload("res://scripts/inventory.gd").new()
+	shop = preload("res://scripts/shop.gd").new()
+	hud.add_child(inventory)
+	hud.add_child(shop)
+	inventory.setup(game, models, shop)
+	shop.setup(game, models, Session.save_path())
+	inventory.used.connect(func(_id: int): _save_items())
+	inventory.closed.connect(_close_menu)
+	shop.closed.connect(func():
+		if inventory.visible:
+			inventory.refresh()
+		else:
+			_close_menu())
 
 
 func _make_ui(layout: String) -> UiView:
@@ -546,6 +617,119 @@ func _on_ui_button(name: String) -> void:
 			follow_hero = true
 		"pause":
 			paused = not paused
+		"item":
+			_open_inventory()
+
+
+# --- Предметы: окно инвентаря, быстрые ячейки, возрождение свитком ---
+
+func _open_inventory() -> void:
+	if inventory == null or result_shown:
+		return
+	if not menu_pause:
+		menu_pause = true
+		paused = true
+	inventory.open()
+
+
+func _close_menu() -> void:
+	if menu_pause:
+		menu_pause = false
+		paused = false
+
+
+## Расход предметов и быстрые ячейки — сразу в сохранение (бой с карты), чтобы выход не возвращал предметы.
+func _save_items() -> void:
+	if Session.from_map:
+		game.save_progress(Session.save_path())
+
+
+## Быстрая ячейка 0..2 (в оригинале — ячейки 4–6 нижней полосы, PlayScene::TouchEndMain "slot").
+func _use_quick(slot: int) -> void:
+	var quick: Array = game.get_progress().get("quick", [0, 0, 0])
+	if int(quick[slot]) > 0:
+		_use_item(int(quick[slot]))
+
+
+func _ask(text: String, on_ok := Callable()) -> void:
+	if ui_popup == null:
+		_announce(text)
+		return
+	ui_popup.visible = true
+	ui_popup.set_text("txt", text)
+	var question := on_ok.is_valid()
+	for n in ["ok", "ok_txt", "cancel", "cancel_txt"]:
+		ui_popup.show_item(n, question)
+	ui_popup.show_item("ok2", not question)
+	ui_popup.show_item("ok2_txt", not question)
+	ui_popup.set_text("ok_txt", "OK")
+	ui_popup.set_text("ok2_txt", "OK")
+	ui_popup.set_text("cancel_txt", "CANCEL")
+	_popup_ok = on_ok
+
+
+func _on_popup(name: String) -> void:
+	ui_popup.visible = false
+	var cb := _popup_ok
+	_popup_ok = Callable()
+	if name == "ok" and cb.is_valid():
+		cb.call()
+
+
+func _item_count(id: int) -> int:
+	for o in game.get_progress().get("items", []):
+		if int(o.id) == id:
+			return int(o.count)
+	return 0
+
+
+## PlayScene::TouchEndMain "use": свиток возрождения есть — применить, нет — предложить магазин.
+func _on_regen_button(name: String) -> void:
+	if name != "use":
+		return
+	var id := _regen_item()
+	if _item_count(id) > 0:
+		_use_item(id)
+	else:
+		var title := str(items_info.get(id, {}).get("title", ""))
+		_ask(game.text("buy_rebirth_item").replace("[a]", title), func():
+			menu_pause = true
+			paused = true
+			shop.open("item"))
+
+
+func _use_item(id: int) -> void:
+	var err: String = game.use_item(id)
+	if err == "":
+		_save_items()
+	elif err != "no_item":
+		_ask(game.text(err))
+
+
+func _regen_item() -> int:
+	for id in items_info:
+		if str(items_info[id].name) == "regen hero":
+			return int(id)
+	return 3
+
+
+## Полоса возрождения (ingame_hero_regen): пока герой мёртв — отсчёт, свиток и его количество.
+func _update_regen_ui(st: Dictionary) -> void:
+	if ui_regen == null:
+		return
+	var t := float(st.get("hero_respawn", 0.0))
+	ui_regen.visible = t > 0.0 and not result_shown
+	if not ui_regen.visible:
+		return
+	var id := _regen_item()
+	var n := _item_count(id)
+	ui_regen.set_text("regen_txt", game.text("hero_die"))
+	ui_regen.set_text("regen_time", str(ceili(t)))
+	ui_regen.set_text("rebirth_txt", str(items_info.get(id, {}).get("title", "")))
+	ui_regen.set_text("item_num", "x%d" % n)
+	ui_regen.set_text("use", "USE")
+	ui_regen.set_text("buy", "BUY")
+	ui_regen.show_item("buy", false)
 
 
 ## PlayScene::DrawMainUI: под рамкой gauge — подложка, HP, MP (59 px) и опыт (140 px), экран 320×480.

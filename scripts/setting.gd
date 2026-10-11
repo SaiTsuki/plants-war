@@ -1,6 +1,7 @@
 extends Control
 ## Подготовка к бою (SettingScene оригинала): шаг героя — выбор, открытие, очки характеристик;
-## шаг союзников — открытие, отряд в ячейках по PLANT POINTS, докупка ячеек и очков, START.
+## шаг союзников — вкладка PLANTS (открытие, отряд в ячейках по PLANT POINTS, докупка ячеек и очков, START)
+## и вкладка ITEM (инвентарь, быстрые ячейки для боя, вход в магазин).
 ## Правила — в pw::Progress (C++), здесь только вид и ввод. Экран 320×480, масштаб по высоте окна.
 
 const UiView := preload("res://scripts/ui_view.gd")
@@ -19,6 +20,11 @@ const UNIT_STEP := 52.0
 const UNIT_ROW_STEP := 60.0
 const TRAY_Y := 75.0
 const TRAY_STEP := 50.0
+## Инвентарь (SettingScene::TouchEndItem): 12 предметов на страницу (сетка — свободный параметр: 2 ряда по 6).
+const ITEM_PAGE := 12
+const ITEM_COLS := 6
+const ITEM_TOP := -80.0
+const ITEM_STEP := Vector2(44, 48)
 const STAT_NAMES := ["power", "defense", "speed", "hp", "mp"]
 const STAT_KEYS := ["power", "armor", "speed", "hp", "mp"]
 
@@ -28,6 +34,14 @@ var progress := {}
 var heroes: Array = []
 var npcs: Array = []
 var step := "hero"  # hero | plants
+var tab := "plants"  # вкладка шага союзников: plants | item
+var item_page := 0  # SettingScene+0x2a0
+var item_sel := 0   # SettingScene+600: выбранный предмет (id), 0 — нет
+var quick_edit := false  # SettingScene+0x29c: кнопки "add" на предметах
+var item_ui: UiView
+var item_cells: Array[UiView] = []
+var shop: Control
+var items_info := {}  # id -> каталог предмета
 var view_hero := 1
 var info_unit := -1  # союзник, описание которого внизу
 var top: UiView
@@ -63,6 +77,13 @@ func _ready() -> void:
 	top = _make_ui("setting_top_ui")
 	hero_ui = _make_ui("hero_ui")
 	plants_ui = _make_ui("unit_ui")
+	item_ui = _make_ui("item_ui")
+	for i in ITEM_PAGE:
+		var c := _make_ui("item_sel_ui")
+		c.offset = _item_pos(i)
+		item_cells.append(c)
+	for it in game.get_items():
+		items_info[int(it.id)] = it
 	# Иконки — над панелями шага, под нижней/верхней панелью и окнами.
 	_layer = Control.new()
 	_layer.set_anchors_preset(Control.PRESET_FULL_RECT)
@@ -74,6 +95,11 @@ func _ready() -> void:
 	points_ui = _make_ui("setting_popup4_ui")
 	popup.visible = false
 	points_ui.visible = false
+	shop = preload("res://scripts/shop.gd").new()
+	add_child(shop)
+	shop.setup(game, models, Session.save_path())
+	shop.bought.connect(_refresh)
+	shop.closed.connect(_refresh)
 	_refresh()
 	view_hero = int(progress.hero)
 	_set_step("hero")
@@ -82,8 +108,13 @@ func _ready() -> void:
 		if a.begins_with("--setting-shot="):
 			# Снимок обоих шагов: путь_hero.png и путь_plants.png (визуальная проверка).
 			var base := a.trim_prefix("--setting-shot=").trim_suffix(".png")
-			for s in ["hero", "plants"]:
-				_set_step(s)
+			for s in ["hero", "plants", "item", "shop"]:
+				if s == "item":
+					_set_tab("item")
+				elif s == "shop":
+					shop.open("item")
+				else:
+					_set_step(s)
 				await get_tree().create_timer(0.6).timeout
 				await RenderingServer.frame_post_draw
 				get_viewport().get_texture().get_image().save_png("%s_%s.png" % [base, s])
@@ -133,6 +164,7 @@ func _refresh() -> void:
 	top.set_text("leaf_num", str(int(progress.leaf)))
 	_update_hero_panel()
 	_update_plants_panel()
+	_update_item_panel()
 
 
 func _hero(id: int) -> Dictionary:
@@ -152,16 +184,12 @@ func _npc(id: int) -> Dictionary:
 ## SettingScene::InitHeroList / InitUnitList: что видно на шаге.
 func _set_step(s: String) -> void:
 	step = s
+	tab = "plants"
 	var hero_step := s == "hero"
-	hero_ui.visible = hero_step
-	plants_ui.visible = not hero_step
 	for n in ["hero", "hero_txt"]:
 		top.show_item(n, hero_step)
-	for n in ["tab_plants", "plants_txt"]:
-		top.show_item(n, not hero_step)
-	# Вкладка предметов — с магазином (дальше по M4).
-	for n in ["tab_plants_off", "tab_item", "tab_item_off", "item_txt", "cart"]:
-		top.show_item(n, false)
+	top.show_item("cart", true)
+	_show_tabs()
 	bottom.show_item("next", hero_step)
 	bottom.show_item("next_txt", hero_step)
 	bottom.show_item("start", not hero_step)
@@ -173,6 +201,36 @@ func _set_step(s: String) -> void:
 	bottom.set_text("start_txt", "START")
 	if hero_step:
 		_show_guide(game.text("hero_comment"))
+	else:
+		info_unit = -1
+		_show_guide(game.text("char_comment"))
+	_refresh()
+
+
+## Вкладки шага союзников (TouchEndUnit/TouchEndItem "tab_*_off" -> ChangeMode): активная — картинка, другая — кнопка.
+func _show_tabs() -> void:
+	var hero_step := step == "hero"
+	var plants := not hero_step and tab == "plants"
+	var items := not hero_step and tab == "item"
+	hero_ui.visible = hero_step
+	plants_ui.visible = plants
+	item_ui.visible = items
+	for c in item_cells:
+		c.visible = items
+	top.show_item("tab_plants", plants)
+	top.show_item("tab_plants_off", items)
+	top.show_item("plants_txt", not hero_step)
+	top.show_item("tab_item", items)
+	top.show_item("tab_item_off", plants)
+	top.show_item("item_txt", not hero_step)
+
+
+func _set_tab(t: String) -> void:
+	tab = t
+	_show_tabs()
+	if t == "item":
+		item_sel = 0
+		_show_guide(game.text("item_comment"))
 	else:
 		info_unit = -1
 		_show_guide(game.text("char_comment"))
@@ -241,6 +299,70 @@ func _update_plants_panel() -> void:
 	var e: Dictionary = plants_ui.by_name.get("standby_num", {})
 	if not e.is_empty():
 		e.color = Color(1, 0, 0) if used > cap + bonus else Color(1, 1, 1)
+
+
+## Инвентарь (item.xml + item_sel.xml): страница предметов, быстрые ячейки, режим добавления в них.
+func _update_item_panel() -> void:
+	if item_ui == null:
+		return
+	var owned: Array = progress.get("items", [])
+	var pages := maxi(1, (owned.size() + ITEM_PAGE - 1) / ITEM_PAGE)
+	item_page = clampi(item_page, 0, pages - 1)
+	item_ui.set_text("inventory_txt", "INVENTORY")
+	item_ui.set_text("shop_txt", "SHOP")
+	item_ui.show_item("left", pages > 1)
+	item_ui.show_item("right", pages > 1)
+	item_ui.show_item("quick_off", not quick_edit)
+	item_ui.show_item("quick_on", quick_edit)
+	var quick: Array = progress.get("quick", [0, 0, 0])
+	for i in 3:
+		var id := int(quick[i])
+		item_ui.set_text("quick%d" % (i + 1), "%d" % _owned(id) if id > 0 else "")
+		item_ui.set_icon("quick%d" % (i + 1), "item_icon_ani", str(items_info.get(id, {}).get("icon", "")) if id > 0 else "")
+	for i in ITEM_PAGE:
+		var c := item_cells[i]
+		var k := item_page * ITEM_PAGE + i
+		var has := k < owned.size()
+		var id := int(owned[k].id) if has else 0
+		c.show_item("icon", has)
+		if has:
+			c.set_icon("icon", "item_icon_ani", str(items_info.get(id, {}).get("icon", "")))
+		c.set_text("num", str(int(owned[k].count)) if has else "")
+		c.show_item("slot_down", has and id == item_sel)
+		c.show_item("zero", false)
+		c.show_item("cooltime", false)
+		c.show_item("add", has and quick_edit)
+
+
+func _owned(id: int) -> int:
+	for o in progress.get("items", []):
+		if int(o.id) == id:
+			return int(o.count)
+	return 0
+
+
+func _item_pos(i: int) -> Vector2:
+	return Vector2(ITEM_STEP.x * (i % ITEM_COLS - (ITEM_COLS - 1) * 0.5), ITEM_TOP + ITEM_STEP.y * (i / ITEM_COLS))
+
+
+func _on_item_cell(i: int, name: String) -> void:
+	var owned: Array = progress.get("items", [])
+	var k := item_page * ITEM_PAGE + i
+	if k >= owned.size():
+		item_sel = 0
+		_refresh()
+		return
+	var id := int(owned[k].id)
+	if name == "add":
+		# "add": в первую пустую быструю ячейку.
+		game.add_quick(id)
+		_play_sound("interface_install")
+		_save_and_refresh()
+		return
+	item_sel = id
+	var it: Dictionary = items_info.get(id, {})
+	_show_info("%s  x%d" % [str(it.get("title", "")), int(owned[k].count)], str(it.get("info", "")))
+	_refresh()
 
 
 # --- всплывающие окна (popup.xml, setting_popup4.xml) ---
@@ -329,7 +451,12 @@ func _on_button(name: String, ui: UiView) -> void:
 	if ui == hero_ui:
 		var i := STAT_NAMES.find(name.trim_suffix("_add"))
 		if name.ends_with("_add") and i >= 0:
-			_alert(game.add_stat(view_hero, i))
+			var err: String = game.add_stat(view_hero, i)
+			if err == "no_stat":
+				# "Purchase at the Shop?" — очки sp продаются на вкладке ITEM магазина.
+				_ask(game.text(err), func(): shop.open("item"))
+			else:
+				_alert(err)
 			_save_and_refresh()
 		elif name == "unlock":
 			_unlock_hero(view_hero)
@@ -337,7 +464,34 @@ func _on_button(name: String, ui: UiView) -> void:
 	if ui == plants_ui and name == "supply":
 		_show_points()
 		return
+	if ui == item_ui:
+		match name:
+			"left", "right":
+				var pages := maxi(1, (progress.get("items", []).size() + ITEM_PAGE - 1) / ITEM_PAGE)
+				item_page = (item_page + (1 if name == "right" else pages - 1)) % pages
+				item_sel = 0
+			"quick_off":
+				quick_edit = true
+			"quick_on":
+				quick_edit = false
+			"quick1", "quick2", "quick3":
+				game.remove_quick(int(name.right(1)) - 1)
+				game.save_progress(Session.save_path())
+			"shop":
+				shop.open("item")
+		_refresh()
+		return
+	var cell := item_cells.find(ui)
+	if cell >= 0:
+		_on_item_cell(cell, name)
+		return
 	match name:
+		"cart":
+			shop.open("item")
+		"tab_item_off":
+			_set_tab("item")
+		"tab_plants_off":
+			_set_tab("plants")
 		"next":
 			_set_step("plants")
 		"back":
@@ -439,8 +593,7 @@ func _draw_icons() -> void:
 		var h := _hero(view_hero)
 		if not h.is_empty():
 			_draw_movie(ICONS, str(h.name), 0, _to_screen(Vector2(-58, 14)), s * 1.6)
-
-	else:
+	elif tab == "plants":
 		for i in npcs.size():
 			var u: Dictionary = npcs[i]
 			var p := _unit_pos(i)
@@ -525,7 +678,8 @@ func _draw_movie(ani: String, movie: String, t: int, origin: Vector2, s: float) 
 func _gui_input(event: InputEvent) -> void:
 	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
 		var modal := [popup] if popup.visible else [points_ui] if points_ui.visible else []
-		var uis: Array = modal if not modal.is_empty() else [bottom, top, hero_ui if step == "hero" else plants_ui]
+		var page: Array = [hero_ui] if step == "hero" else [plants_ui] if tab == "plants" else [item_ui] + item_cells
+		var uis: Array = modal if not modal.is_empty() else [bottom, top] + page
 		if event.pressed:
 			for ui: UiView in uis:
 				if ui and ui.visible and ui.press(event.position):
@@ -540,7 +694,7 @@ func _gui_input(event: InputEvent) -> void:
 			for ui: UiView in uis:
 				if ui and ui.visible and ui.release(event.position):
 					return
-			if _drag != "" and _drag_moved < 6.0 and modal.is_empty():
+			if _drag != "" and _drag_moved < 6.0 and modal.is_empty() and (step == "hero" or tab == "plants"):
 				_tap(_to_layout(event.position))
 			_drag = ""
 	elif event is InputEventMouseMotion and _drag != "":

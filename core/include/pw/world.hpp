@@ -8,6 +8,7 @@
 #include "pw/model.hpp"
 
 #include <array>
+#include <map>
 #include <random>
 #include <string>
 #include <vector>
@@ -153,6 +154,17 @@ struct Event {
     std::string name;  // звук или эффект
 };
 
+// Таймеры предметов в PlayManager (Inventory::UseItem ставит, Hero::UpdateBuffItem/Tower::Update тратят), с.
+struct ItemTimers {
+    float short_skill = 0;  // +0x34: перезарядка активных скиллов держится на нуле
+    float speed_up = 0;     // +0x3c: бафф SpeedPer +50
+    float delay_up = 0;     // +0x40: DelayPer −50
+    float critical_up = 0;  // +0x44: CriticalPer +50
+    float skill_up = 0;     // +0x48: MpDiscount +50
+    float tower_up = 0;     // +0x4c: свои башни — урон по ним /2, атака в 1.5 раза чаще
+    float exp_up = 0;       // +0x50: ExpDouble — опыт героя x2
+};
+
 struct StageSetup {
     std::string stage = "stage_001";
     int difficulty = 0;          // 0 normal, 1 hard, 2 hell
@@ -177,6 +189,13 @@ public:
     // Наёмник-предмет (Inventory::UseItem, тип 7): один на бой, уровень героя, встаёт у героя.
     // Возвращает id или -1, если наёмник уже есть ("already_use_mercenary") или нет героя.
     int summon_mercenary(const std::string& name);
+    int summon_mercenary(int unit_id);
+    // Предмет в бою (Inventory::UseItem): проверки и действие, перезарядка предмета — здесь;
+    // owned — сколько штук у игрока (расход ведёт вызывающий). Возвращает id строки ошибки
+    // ("no_item", "inventory_time", "error_use_item", "already_use_potion", ...), "" — применён.
+    std::string use_item(const ItemData& it, int owned);
+    float item_cooldown(int item_id) const;  // ITEM_OWN+8, с
+    const ItemTimers& item_timers() const { return item_t_; }
     // Вызвать босса сейчас (ObjectManager::RegenBoss); -1 — у миссии нет босса или он уже на поле.
     int regen_boss();
     Unit* mutable_unit(int id) { return get(id); }
@@ -258,6 +277,8 @@ private:
     Buff* add_buff(Unit& u, BuffType type, int value, float time, int effect = 0);
     bool has_buff(const Unit& u, BuffType type) const;
     void update_buffs(Unit& u, float dt);
+    void update_item_buffs(float dt);
+    int effect_id(const char* name) const;
     void update_beams(float dt);
     void kill(Unit& u, Unit* killer);
     void update_projectiles(float dt);
@@ -308,6 +329,8 @@ private:
     float hero_respawn_ = 0;
     int hero_deaths_ = 0;
     float holy_pulse_t_ = 0;  // HolyObject+0x138
+    ItemTimers item_t_;
+    std::map<int, float> item_cd_;
 };
 
 }  // namespace pw

@@ -27,6 +27,12 @@ struct StageRecord {
 enum class HeroStat { Power = 0, Defense = 1, Speed = 2, Hp = 3, Mp = 4 };
 using HeroStats = std::array<int, 5>;
 
+// Предмет в инвентаре (ITEM_OWN, вектор PlayManager+0x58 — в порядке получения).
+struct ItemOwn {
+    int id = 0;
+    int count = 0;
+};
+
 // Итог боя для экрана результатов.
 struct StageOutcome {
     bool win = false;
@@ -89,6 +95,16 @@ public:
     std::string check_start(const GameData& d, int stage_points) const;
     std::vector<int> tray_units() const;  // занятые ячейки по порядку — StageSetup::unit_tray
 
+    // --- Предметы и магазин (PlayManager::AddItemOwn/UseItemOwn, Shop::PopupMethod, SettingScene::TouchEndItem). ---
+    static constexpr int kInventoryMax = 24, kQuickSlots = 3;
+    int item_count(int id) const;  // GetItemOwn: 0 — нет
+    void add_item(int id, int n);  // в конец списка, если предмета ещё не было
+    bool consume_item(int id);     // −1 штука; на нуле предмет уходит из списка (быстрая ячейка остаётся)
+    // Покупка позиции магазина: "inven_full" (новый вид при 24 видах), "no_gold"/"no_leaf"; "" — куплено.
+    std::string buy_shop(const ShopEntry& e);
+    void add_quick(int item_id);    // "add": в первую пустую быструю ячейку, все заняты — ничего
+    void remove_quick(int slot);    // "quick1..3": очистить ячейку
+
     int normal_clears() const;  // GetNormalClearCount: 50 — открывается второй лист карты
     int clears(int difficulty) const;
     int total_stars() const;
@@ -98,7 +114,8 @@ public:
     int stage = 1, difficulty = 0;  // последняя выбранная стадия на карте мира
     int hero = 1;                   // выбранный герой (unit_id)
     std::vector<int> heroes{1}, units{101};  // открытые герои и союзники
-    std::map<int, int> items;                // предмет -> количество
+    std::vector<ItemOwn> items;              // PlayManager+0x58: инвентарь
+    std::array<int, kQuickSlots> quick{};    // PlayManager+4296: быстрые ячейки (id предмета, 0 — пусто)
     std::map<int, HeroStats> hero_stats;     // герой -> докупленные характеристики
     int unit_slots = 3;                      // PlayManager+0x30: открытые ячейки отряда
     std::array<int, kTraySize> tray{};       // PlayManager+0x88: союзники в ячейках, −1 — пусто

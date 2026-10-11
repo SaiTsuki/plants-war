@@ -18,14 +18,19 @@ var textures: Array = []
 var font := {}  # растровый шрифт раскладки
 var _bold_font: FontVariation
 var _down := ""  # нажатая кнопка
+## Сдвиг всей раскладки, px оригинала: "multi"-раскладки (строка магазина, ячейка инвентаря) рисуются
+## в нескольких местах (IconSlideBar) — по экземпляру UiView на место.
+var offset := Vector2.ZERO
+var _alt_tex := {}  # ani -> текстуры картинок с чужим ani (иконки предметов)
 
 
-func setup(m: PWModels, layout: String) -> bool:
+## ani_override — та же раскладка с другим ani (item_sel_ui в бою — inventory_ani, в меню — main_ani).
+func setup(m: PWModels, layout: String, ani_override := "") -> bool:
 	models = m
 	var d: Dictionary = m.ui_layout(layout)
 	if d.is_empty():
 		return false
-	ani = d.ani
+	ani = d.ani if ani_override == "" else ani_override
 	font = m.bitmap_font(d.font) if str(d.font) != "" else {}
 	for it in d.items:
 		var e: Dictionary = it.duplicate()
@@ -60,6 +65,23 @@ func show_item(name: String, on: bool) -> void:
 		by_name[name].visible = on
 
 
+## Картинка из ролика другого ani (ImageView::SetMovie с Ani из ResourceManager — иконки item_icon_ani).
+## Пустой movie — вернуть картинке её ролик из раскладки.
+func set_icon(name: String, icon_ani: String, movie: String) -> void:
+	for e in items:
+		if e.name != name or e.kind != "image":
+			continue
+		if not e.has("default_movie"):
+			e["default_movie"] = e.get("movie", "")
+		if movie == "":
+			e.movie = e.default_movie
+			e.erase("alt_ani")
+		else:
+			e.movie = movie
+			e["alt_ani"] = icon_ani
+		e.tick = 0
+
+
 ## Сменить ролик картинки (UI::GetImageView()->SetMovie) и начать его сначала.
 func set_movie(name: String, movie: String) -> void:
 	if by_name.has(name):
@@ -91,7 +113,7 @@ func _process(delta: float) -> void:
 		e.acc += delta * 1000.0
 		while e.acc >= TICK_MS:
 			e.acc -= TICK_MS
-			var len := int(models.ani_movie_info(ani, _movie_of(e)).get("length", 0)) if e.tick == 0 else int(e.get("len", 0))
+			var len := int(models.ani_movie_info(e.get("alt_ani", ani), _movie_of(e)).get("length", 0)) if e.tick == 0 else int(e.get("len", 0))
 			e["len"] = len
 			if e.tick < len - 1:
 				e.tick += 1
@@ -106,6 +128,7 @@ func ui_scale() -> float:
 
 ## Точка раскладки -> экран.
 func to_screen(p: Vector2) -> Vector2:
+	p += offset
 	var s := ui_scale()
 	var x := size.x * 0.5 + p.x * s
 	var y := size.y * 0.5 + p.y * s
@@ -149,21 +172,26 @@ func _draw() -> void:
 		else:
 			var mv := _movie_of(e)
 			if mv != "":
-				_draw_movie(mv, int(e.tick), origin, s)
+				_draw_movie(mv, int(e.tick), origin, s, str(e.get("alt_ani", "")))
 		for f in fills.values():
 			if str(f.after) == e.name:
 				_draw_fill(f, s)
 	draw_set_transform(Vector2.ZERO)
 
 
-func _draw_movie(movie: String, tick: int, origin: Vector2, s: float) -> void:
-	var f: PackedFloat32Array = models.ani_movie_frame(ani, movie, tick)
+func _draw_movie(movie: String, tick: int, origin: Vector2, s: float, alt := "") -> void:
+	var tx := textures
+	if alt != "":
+		if not _alt_tex.has(alt):
+			_alt_tex[alt] = models.ani_movie_info(alt, movie).get("textures", [])
+		tx = _alt_tex[alt]
+	var f: PackedFloat32Array = models.ani_movie_frame(ani if alt == "" else alt, movie, tick)
 	for i in f.size() / 7:
 		var k := i * 7
 		var ti := int(f[k])
-		if ti >= textures.size() or textures[ti] == null:
+		if ti >= tx.size() or tx[ti] == null:
 			continue
-		var tex: Texture2D = textures[ti]
+		var tex: Texture2D = tx[ti]
 		draw_set_transform(origin + Vector2(f[k + 1], f[k + 2]) * s, deg_to_rad(f[k + 5]), Vector2(f[k + 3], f[k + 4]) * s)
 		draw_texture(tex, -tex.get_size() * 0.5, Color(1, 1, 1, clampf(f[k + 6], 0, 1)))
 

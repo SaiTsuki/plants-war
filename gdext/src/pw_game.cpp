@@ -358,9 +358,15 @@ Dictionary PWGame::get_progress() const {
         stages.push_back(e);
     }
     d["stages"] = stages;
-    Dictionary items;
-    for (auto [id, n] : p.items) items[id] = n;
+    Array items;  // в порядке получения: [{id, count}]
+    for (auto [id, n] : p.items) {
+        Dictionary e;
+        e["id"] = id;
+        e["count"] = n;
+        items.push_back(e);
+    }
     d["items"] = items;
+    d["quick"] = Array::make(p.quick[0], p.quick[1], p.quick[2]);
     d["unit_slots"] = p.unit_slots;
     Array tray;
     for (int id : p.tray) tray.push_back(id);
@@ -462,6 +468,105 @@ String PWGame::buy_unit_slot() { return gstr(progress_.buy_unit_slot(data_)); }
 String PWGame::buy_standby(bool all_stages) { return gstr(progress_.buy_standby(data_, all_stages)); }
 String PWGame::check_start() const { return gstr(progress_.check_start(data_, stage_points())); }
 
+Array PWGame::get_items() const {
+    Array out;
+    for (auto& [id, it] : data_.items()) {
+        Dictionary d;
+        d["id"] = id;
+        d["name"] = gstr(it.name);
+        d["icon"] = gstr(it.name);
+        d["title"] = gstr(data_.text("item_name_" + std::to_string(id)));
+        d["info"] = gstr(data_.text("item_info_" + std::to_string(id)));
+        d["leaf"] = it.leaf;
+        d["cost"] = it.cost;
+        d["time"] = it.time;
+        out.push_back(d);
+    }
+    return out;
+}
+
+static const std::vector<pw::ShopEntry>* shop_tab(const pw::GameData& data, const String& tab) {
+    std::string t = str(tab);
+    return t == "item" ? &data.shop_items() : t == "gold" ? &data.shop_gold() : nullptr;
+}
+
+Array PWGame::get_shop(const String& tab) const {
+    Array out;
+    auto* list = shop_tab(data_, tab);
+    if (!list) return out;
+    for (auto& e : *list) {
+        Dictionary d;
+        d["kind"] = e.kind == pw::ShopKind::Item ? "item" : e.kind == pw::ShopKind::Sp ? "sp" : "gold";
+        d["item"] = e.item ? e.item->id : 0;
+        d["count"] = e.count;
+        d["leaf"] = e.pay_leaf();
+        d["price"] = e.price();
+        d["discount"] = e.discount;
+        // Shop::SetTab: имя/описание предмета (item_name_N/item_info_N + скидка), sp — shop_sp,
+        // золото — "N Gold" и shop_gold.
+        if (e.item) {
+            d["icon"] = gstr(e.item->name);
+            d["title"] = gstr(data_.text("item_name_" + std::to_string(e.item->id)));
+            std::string c = data_.text("item_info_" + std::to_string(e.item->id));
+            if (e.discount > 0) {
+                std::string dc = data_.text("discount");
+                if (auto at = dc.find("[a]"); at != std::string::npos) dc.replace(at, 3, std::to_string(e.discount));
+                c += " " + dc;
+            }
+            d["comment"] = gstr(c);
+            d["new"] = e.item->id >= 10;  // Shop::SetTab: метка "new" у предметов с id от 10
+        } else if (e.kind == pw::ShopKind::Sp) {
+            d["icon"] = "sp";
+            d["title"] = "Stat Point";
+            d["comment"] = gstr(data_.text("shop_sp"));
+            d["new"] = false;
+        } else {
+            std::string what = std::to_string(e.count) + " " + data_.text("gold");
+            std::string c = data_.text("shop_gold");
+            if (auto at = c.find("[a]"); at != std::string::npos) c.replace(at, 3, what);
+            d["icon"] = "gold";
+            d["title"] = gstr(what);
+            d["comment"] = gstr(c);
+            d["new"] = false;
+        }
+        out.push_back(d);
+    }
+    return out;
+}
+
+String PWGame::buy_shop(const String& tab, int index) {
+    auto* list = shop_tab(data_, tab);
+    if (!list || index < 0 || index >= int(list->size())) return "shop_select_item";
+    return gstr(progress_.buy_shop((*list)[index]));
+}
+
+void PWGame::add_quick(int item_id) { progress_.add_quick(item_id); }
+void PWGame::remove_quick(int slot) { progress_.remove_quick(slot); }
+
+String PWGame::use_item(int item_id) {
+    const pw::ItemData* it = data_.item(item_id);
+    if (!world_ || !it) return "error_use_item";
+    std::string err = world_->use_item(*it, progress_.item_count(item_id));
+    if (err.empty()) progress_.consume_item(item_id);
+    return gstr(err);
+}
+
+double PWGame::item_cooldown(int item_id) const { return world_ ? world_->item_cooldown(item_id) : 0.0; }
+
+Dictionary PWGame::get_item_timers() const {
+    Dictionary d;
+    if (!world_) return d;
+    auto& t = world_->item_timers();
+    d["short_skill"] = t.short_skill;
+    d["speed_up"] = t.speed_up;
+    d["delay_up"] = t.delay_up;
+    d["critical_up"] = t.critical_up;
+    d["skill_up"] = t.skill_up;
+    d["tower_up"] = t.tower_up;
+    d["exp_up"] = t.exp_up;
+    return d;
+}
+
 Dictionary PWGame::finish_stage(int stage, int difficulty) {
     Dictionary d;
     if (!world_ || world_->result() == 0 || stage < 1 || stage > pw::Progress::kStages) return d;
@@ -530,6 +635,14 @@ void PWGame::_bind_methods() {
     ClassDB::bind_method(D_METHOD("buy_unit_slot"), &PWGame::buy_unit_slot);
     ClassDB::bind_method(D_METHOD("buy_standby", "all_stages"), &PWGame::buy_standby);
     ClassDB::bind_method(D_METHOD("check_start"), &PWGame::check_start);
+    ClassDB::bind_method(D_METHOD("get_items"), &PWGame::get_items);
+    ClassDB::bind_method(D_METHOD("get_shop", "tab"), &PWGame::get_shop);
+    ClassDB::bind_method(D_METHOD("buy_shop", "tab", "index"), &PWGame::buy_shop);
+    ClassDB::bind_method(D_METHOD("add_quick", "item_id"), &PWGame::add_quick);
+    ClassDB::bind_method(D_METHOD("remove_quick", "slot"), &PWGame::remove_quick);
+    ClassDB::bind_method(D_METHOD("use_item", "item_id"), &PWGame::use_item);
+    ClassDB::bind_method(D_METHOD("item_cooldown", "item_id"), &PWGame::item_cooldown);
+    ClassDB::bind_method(D_METHOD("get_item_timers"), &PWGame::get_item_timers);
 }
 
 }  // namespace godot

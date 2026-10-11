@@ -385,6 +385,190 @@ int World::summon_mercenary(const std::string& name) {
     return m->id;
 }
 
+int World::summon_mercenary(int unit_id) {
+    const UnitData* d = data_.unit(unit_id);
+    return d ? summon_mercenary(d->name) : -1;
+}
+
+int World::effect_id(const char* name) const {
+    const EffectData* e = data_.effect(name);
+    return e ? e->id : 0;
+}
+
+float World::item_cooldown(int item_id) const {
+    auto it = item_cd_.find(item_id);
+    return it == item_cd_.end() ? 0.f : it->second;
+}
+
+std::string World::use_item(const ItemData& it, int owned) {
+    // Inventory::UseItem: нет штук — молча; идёт перезарядка — "inventory_time".
+    if (owned < 1) return "no_item";
+    if (item_cooldown(it.id) > 0) return "inventory_time";
+    if (result_ != 0) return "error_use_item";
+    Unit* h = get(hero_);
+    bool dead = !h || h->state == State::Dead;
+    // Без живого героя годится только свиток возрождения.
+    if (dead && it.type != ItemType::RegenHero) return "error_use_item";
+    auto elixir_busy = [&] {
+        return item_t_.delay_up > 0 || item_t_.speed_up > 0 || item_t_.critical_up > 0 || item_t_.skill_up > 0;
+    };
+    auto heal = [&](int hp, int mp) {
+        // AttackableUnit::HealHP/HealMP, эффект "heal", звук "effect_potion".
+        h->hp = std::min(h->max_hp, h->hp + hp);
+        h->mp = std::min(h->max_mp, h->mp + mp);
+        push(Event::Effect, h->id, 0, h->x, h->y, "heal");
+        push(Event::Sound, h->id, 0, h->x, h->y, "effect_potion");
+    };
+    auto npcs_alive = [&] {
+        int n = 0;
+        for (auto& u : units_) n += u.kind == Kind::Npc && !u.removed && u.state != State::Dead;
+        return n;
+    };
+    switch (it.type) {
+    case ItemType::HpPotion: heal(it.value, 0); break;
+    case ItemType::MpPotion: heal(0, it.value); break;
+    case ItemType::AllPotion: heal(it.value, it.value); break;
+    case ItemType::RegenHero:
+        // Hero+0x248 = 0: возрождение на следующем кадре.
+        if (!dead || !h) return "error_use_item";
+        hero_respawn_ = 1e-4f;
+        break;
+    case ItemType::RegenNpc:
+        // PlayScene::RegenUnit (флаг +6): весь отряд сразу в очередь выхода, без волны зверей.
+        for (int id : setup_.unit_tray) npc_queue_.push_back(id);
+        break;
+    case ItemType::Recall: {
+        // Герой — к выходу из своего святилища, приказ сброшен, эффект "rebirth".
+        Unit* holy = get(player_holy_);
+        if (!holy) return "error_use_item";
+        auto [x, y] = create_pos(*holy);
+        h->x = x, h->y = y;
+        h->has_order = false;
+        h->target = -1;
+        h->path.clear();
+        h->skill_slot = -1;
+        h->skill_phase = SkillPhase::None;
+        h->state = State::Idle;
+        h->state_time = 0;
+        push(Event::Effect, h->id, 0, x, y, "rebirth");
+        break;
+    }
+    case ItemType::ShortSkill: item_t_.short_skill = 10.f; break;  // PlayManager+0x34 = 10000 мс
+    case ItemType::Mercenary:
+        if (get(merc_)) return "already_use_mercenary";
+        if (summon_mercenary(it.value) < 0) return "error_use_item";
+        break;
+    case ItemType::ClearPotion:
+        // Hero::ClearBadEffect: снять замедление, оглушение и яд (маска 0x2018000).
+        h->buffs.erase(std::remove_if(h->buffs.begin(), h->buffs.end(), [](const Buff& b) {
+                           return b.type == Attr::Slow || b.type == Attr::Stun || b.type == Attr::Poison;
+                       }), h->buffs.end());
+        push(Event::Effect, h->id, 0, h->x, h->y, "heal");
+        push(Event::Sound, h->id, 0, h->x, h->y, "effect_potion");
+        break;
+    case ItemType::DelayUp:
+    case ItemType::SpeedUp:
+    case ItemType::CriticalUp:
+    case ItemType::SkillUp: {
+        // Эликсиры не складываются: пока действует любой — "already_use_potion".
+        if (elixir_busy()) return "already_use_potion";
+        float& t = it.type == ItemType::DelayUp ? item_t_.delay_up
+                 : it.type == ItemType::SpeedUp ? item_t_.speed_up
+                 : it.type == ItemType::CriticalUp ? item_t_.critical_up : item_t_.skill_up;
+        t = float(it.value);
+        break;
+    }
+    case ItemType::ExpUp: item_t_.exp_up = float(it.value); break;
+    case ItemType::TowerUp: {
+        bool towers = false;
+        for (auto& u : units_) towers |= u.kind == Kind::Tower && u.side == Side::Player && u.state != State::Dead;
+        if (!towers) return "no_tower";
+        item_t_.tower_up = float(it.value);
+        break;
+    }
+    case ItemType::NpcLvUp:
+        // ObjectManager::UpgradeNpc: живым союзникам +1 уровень, эффект "npclvup".
+        if (!npcs_alive()) return "no_npc";
+        for (auto& u : units_)
+            if (u.kind == Kind::Npc && !u.removed && u.state != State::Dead)
+                if (const UnitData* d = data_.unit(u.unit_id)) {
+                    setup_from_unit_data(u, *d, u.level + 1);
+                    push(Event::Effect, u.id, 0, u.x, u.y, "npclvup");
+                }
+        break;
+    case ItemType::HealNpc:
+        // ObjectManager::RepairNpc: живым союзникам value % от макс. HP.
+        if (!npcs_alive()) return "no_npc";
+        for (auto& u : units_)
+            if (u.kind == Kind::Npc && !u.removed && u.state != State::Dead) {
+                u.hp = std::min(u.max_hp, u.hp + u.max_hp * it.value / 100);
+                push(Event::Effect, u.id, 0, u.x, u.y, "heal");
+            }
+        break;
+    case ItemType::Build: {
+        // Пушка "mushroom_tower": клетка героя + (0, −2) тайла, повёрнутые взглядом героя (модель смотрит
+        // вдоль −Y); место 2×2 тайла (CheckClashArea 4×4 детальных клетки) должно быть свободно.
+        const TowerData* td = data_.tower("mushroom_tower");
+        if (!td) return "error_use_item";
+        int tx = int(float(int(h->x / map_.tile_w)) + 2.f * std::cos(h->dir));
+        int ty = int(float(int(h->y / map_.tile_h)) + 2.f * std::sin(h->dir));
+        for (int y = ty * 2; y < ty * 2 + 4; ++y)
+            for (int x = tx * 2; x < tx * 2 + 4; ++x)
+                if (grid_.blocked(x, y)) return "no_tower_area";
+        Unit& u = add_unit(Kind::Tower, Side::Player, td->name);
+        u.x = (tx + u.tiles_w * 0.5f) * map_.tile_w;
+        u.y = (ty + u.tiles_h * 0.5f) * map_.tile_h;
+        u.dir = h->dir;
+        grid_.block_tiles(tx, ty, u.tiles_w, u.tiles_h);
+        setup_from_tower(u, *td);
+        if (!u.models.empty()) u.attack_len = res_.animation_length(u.models.back(), "attack");
+        push(Event::Effect, u.id, 0, u.x, u.y, "rebirth");
+        break;
+    }
+    default: return "error_use_item";
+    }
+    // PlayManager::UseItemOwn: перезарядка = time предмета.
+    item_cd_[it.id] = it.time;
+    return "";
+}
+
+void World::update_item_buffs(float dt) {
+    // PlayScene::UpdateItem: перезарядка предметов.
+    for (auto& [id, t] : item_cd_) t = t - dt > 1e-4f ? t - dt : 0.f;  // в оригинале — целые мс
+    // PlayScene::UpdateSkill: пока действует "Cool Time Zero", перезарядка скиллов — ноль.
+    if (item_t_.short_skill > 0) {
+        item_t_.short_skill = std::max(0.f, item_t_.short_skill - dt);
+        for (auto& k : skills_)
+            if (k.skill && k.skill->active) k.cd = 0;
+    }
+    // ObjectManager::UpdateTower: свои башни под баффом "towerup" (Power 0 — только эффект, 500 мс).
+    if (item_t_.tower_up > 0) {
+        item_t_.tower_up = std::max(0.f, item_t_.tower_up - dt);
+        for (auto& u : units_)
+            if (u.kind == Kind::Tower && u.side == Side::Player && !u.removed && u.state != State::Dead)
+                add_buff(u, Attr::Power, 0, 0.5f, effect_id("towerup"));
+    }
+    // Hero::Update: у мёртвого героя эликсиры и свиток опыта сгорают.
+    Unit* h = get(hero_);
+    if (!h || h->state == State::Dead) {
+        item_t_.delay_up = item_t_.speed_up = item_t_.critical_up = item_t_.skill_up = item_t_.exp_up = 0;
+        return;
+    }
+    // Hero::UpdateBuffItem: пока таймер идёт, бафф на 1000 мс обновляется каждый кадр.
+    struct { float* t; Attr a; int v; const char* fx; } list[] = {
+        {&item_t_.delay_up, Attr::DelayPer, -50, "delayup"},
+        {&item_t_.speed_up, Attr::SpeedPer, 50, "speedup"},
+        {&item_t_.critical_up, Attr::CriticalPer, 50, "criticalup"},
+        {&item_t_.skill_up, Attr::MpDiscount, 50, "skillup"},
+        {&item_t_.exp_up, Attr::ExpDouble, 100, "expup"},
+    };
+    for (auto& b : list)
+        if (*b.t > 0) {
+            *b.t = std::max(0.f, *b.t - dt);
+            add_buff(*h, b.a, b.v, 1.f, effect_id(b.fx));
+        }
+}
+
 int World::regen_boss() {
     // ObjectManager::RegenBoss: у выхода из святилища зверей, взгляд как у святилища, полное HP.
     const Mission* m = mission();
@@ -691,6 +875,8 @@ void World::launch_weapon(Unit& u, const WeaponData* w, int target, float tx, fl
 void World::undergo(Unit* attacker, Unit& t, int damage, const std::string& effect) {
     // AttackableUnit::UndergoAttack: урон минус броня (щит — вдвое), не меньше 1; вампиризм атакующего.
     if (t.state == State::Dead || t.max_hp <= 0) return;
+    // Tower::UndergoAttack: своя башня под "Tower Reinforcement" получает половину урона (до брони).
+    if (t.kind == Kind::Tower && t.side == Side::Player && item_t_.tower_up > 0) damage /= 2;
     int dmg = damage - t.armor;
     // Boss::UndergoAttack: недавний урон (без учёта щита) — повод отступить.
     if (t.kind == Kind::Boss) t.boss_damage += float(std::max(1, dmg));
@@ -872,6 +1058,8 @@ void World::kill(Unit& u, Unit* killer) {
                 float n = float(m->enemies.size());
                 exp = int(exp * (n / (n + wave_level_)));
             }
+            // AttackableUnit::AddExp: у героя с баффом ExpDouble (свиток опыта) — вдвое.
+            if (has_buff(*h, Attr::ExpDouble)) exp *= 2;
             hero_exp_ += exp;
             while (hero_exp_ >= hero_exp_next()) {
                 hero_exp_ -= hero_exp_next();
@@ -932,6 +1120,11 @@ void World::update_unit(Unit& u, float dt) {
         if (u.counter_t > 0) u.counter_t -= dt;
         if (has_buff(u, BuffType::Stun)) return;
         if (has_buff(u, BuffType::Slow)) dt *= 0.5f;
+    }
+    if (u.kind == Kind::Tower) {
+        update_buffs(u, dt);
+        // Tower::Update: под "Tower Reinforcement" таймер своей башни идёт в 1.5 раза быстрее.
+        if (u.side == Side::Player && item_t_.tower_up > 0) dt *= 1.5f;
     }
     if (u.kind == Kind::Boss) u.boss_damage -= u.boss_damage * kBossDamageFade * dt;
     if (u.kind == Kind::Mercenary) {
@@ -1454,6 +1647,7 @@ void World::step(float dt) {
         if (k.cd > 0) k.cd = std::max(0.f, k.cd - dt);  // PlayScene::UpdateSkill
     if (Unit* b = get(boss_); b && b->state != State::Dead && boss_skill_t_ > 0) boss_skill_t_ -= dt;  // Boss::Update
     update_passives();
+    update_item_buffs(dt);
     for (size_t i = 0; i < units_.size(); ++i)
         if (!units_[i].removed) update_unit(units_[i], dt);
     update_projectiles(dt);

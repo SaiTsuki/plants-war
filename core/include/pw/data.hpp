@@ -142,6 +142,37 @@ struct PriceList {
     std::vector<Price> all_standby;   // +1 PLANT POINTS на всех стадиях
 };
 
+// Тип предмета (ItemData+0x28, DataManager: строка type из item_list).
+enum class ItemType {
+    None = 0, HpPotion = 1, MpPotion = 2, RegenHero = 3, RegenNpc = 4, Recall = 5, ShortSkill = 6,
+    Mercenary = 7, AllPotion = 8, ClearPotion = 9, DelayUp = 10, SpeedUp = 11, CriticalUp = 12, SkillUp = 13,
+    TowerUp = 14, NpcLvUp = 15, Build = 16, ExpUp = 17, HealNpc = 18,
+};
+
+// item_list.xml (ItemData, 0x34 байта).
+struct ItemData {
+    int id = 0;            // +0x18
+    std::string name;      // "red potion" — и ролик иконки в item_icon_ani
+    bool leaf = false;     // +0x1c: цена в листьях (только строка "true")
+    int cost = 0;          // +0x20: цена одной штуки
+    float time = 0;        // +0x24: перезарядка в бою, с
+    ItemType type = ItemType::None;  // +0x28
+    int value = 0;         // +0x2c: HP/MP зелья, % лечения, id наёмника, длительность эликсира, с
+};
+
+// Позиция магазина (shop_list.xml, SHOP_DATA): предмет пачкой, очки sp или золото за листья.
+enum class ShopKind { Item = 0, Sp = 1, Gold = 2 };
+struct ShopEntry {
+    ShopKind kind = ShopKind::Item;
+    const ItemData* item = nullptr;  // [0]
+    int count = 0;                   // [1]
+    bool leaf = false;               // [3] — у предмета берётся из ItemData
+    int cost = 0;                    // [4] — у предмета: count · cost · (100 − скидка) / 100
+    int discount = 0;                // [5], %
+    bool pay_leaf() const { return item ? item->leaf : leaf; }
+    int price() const { return item ? count * item->cost * (100 - discount) / 100 : cost; }
+};
+
 // Точка стадии на карте мира (worldmap_data): смещение от центра листа по X и сверху по Y, px.
 struct WorldmapStage {
     int num = 0;
@@ -172,6 +203,11 @@ public:
     // WorldmapScene::LoadWorldmapData: 100 стадий, по 50 на лист карты.
     bool load_worldmap(std::vector<WorldmapStage>& out) const;
     const PriceList& prices() const { return prices_; }
+    const ItemData* item(int id) const;
+    const std::map<int, ItemData>& items() const { return items_; }
+    // Shop: вкладка ITEM (item_list) и GOLD (gold_list). Листья за деньги (leaf_shop_*) не переносятся.
+    const std::vector<ShopEntry>& shop_items() const { return shop_items_; }
+    const std::vector<ShopEntry>& shop_gold() const { return shop_gold_; }
 
     const std::map<int, UnitData>& units() const { return units_; }
     const std::map<int, WeaponData>& weapons() const { return weapons_; }
@@ -191,6 +227,8 @@ private:
     std::map<std::string, ObjectInfo> objects_;
     std::map<std::string, std::map<std::string, std::string>> strings_;
     PriceList prices_;
+    std::map<int, ItemData> items_;
+    std::vector<ShopEntry> shop_items_, shop_gold_;
 };
 
 }  // namespace pw

@@ -33,6 +33,7 @@ void Progress::reset() {
     heroes = {1};
     units = {101};
     items.clear();
+    quick.fill(0);
     hero_stats.clear();
     unit_slots = 3;
     tray.fill(-1);
@@ -113,7 +114,7 @@ StageOutcome Progress::settle(int s, int d, const Mission& m, bool win, float ti
         o.reward_count = std::uniform_int_distribution<int>(lo, hi)(rng);
         if (pick->type == "gold") gold += o.reward_count;
         else if (pick->type == "leaf") leaf += o.reward_count;
-        else if (pick->type == "item") items[pick->item] += o.reward_count;
+        else if (pick->type == "item") add_item(pick->item, o.reward_count);
         else if (pick->type == "sp") sp += o.reward_count;
     }
     o.gold = stage_gold(s, d) + boss_kills * 10;
@@ -164,6 +165,7 @@ bool Progress::save(const std::string& path) const {
         e.append_attribute("stats") = join({st.begin(), st.end()}).c_str();
     }
     auto it = root.append_child("items");
+    it.append_attribute("quick") = join({quick.begin(), quick.end()}).c_str();
     for (auto [id, n] : items) {
         if (n <= 0) continue;
         auto e = it.append_child("item");
@@ -223,7 +225,9 @@ bool Progress::load(const std::string& path) {
         HeroStats& st = hero_stats[e.attribute("id").as_int()];
         for (size_t i = 0; i < v.size() && i < st.size(); ++i) st[i] = std::clamp(v[i], 0, kStatMax);
     }
-    for (auto e : root.child("items").children("item")) items[e.attribute("id").as_int()] = e.attribute("count").as_int();
+    for (auto e : root.child("items").children("item")) add_item(e.attribute("id").as_int(), e.attribute("count").as_int());
+    if (auto q = split(root.child("items").attribute("quick").as_string()); !q.empty())
+        for (size_t i = 0; i < q.size() && i < quick.size(); ++i) quick[i] = std::max(0, q[i]);
     for (auto e : root.child("stages").children("stage")) {
         int n = e.attribute("num").as_int();
         if (n < 1 || n > kStages) continue;
@@ -253,6 +257,55 @@ bool Progress::pay(bool leaf_currency, int price, std::string& err) {
     }
     wallet -= price;
     return true;
+}
+
+int Progress::item_count(int id) const {
+    for (auto& o : items)
+        if (o.id == id) return o.count;
+    return 0;
+}
+
+void Progress::add_item(int id, int n) {
+    if (n <= 0) return;
+    for (auto& o : items)
+        if (o.id == id) {
+            o.count += n;
+            return;
+        }
+    items.push_back({id, n});
+}
+
+bool Progress::consume_item(int id) {
+    for (size_t i = 0; i < items.size(); ++i)
+        if (items[i].id == id && items[i].count > 0) {
+            if (--items[i].count < 1) items.erase(items.begin() + i);
+            return true;
+        }
+    return false;
+}
+
+std::string Progress::buy_shop(const ShopEntry& e) {
+    // Shop::PopupMethod(OK): новый вид предмета при 24 видах в инвентаре — "inven_full"; потом оплата.
+    if (e.kind == ShopKind::Item && (!e.item || (!item_count(e.item->id) && int(items.size()) >= kInventoryMax)))
+        return "inven_full";
+    std::string err;
+    if (!pay(e.pay_leaf(), e.price(), err)) return err;
+    if (e.kind == ShopKind::Sp) sp += e.count;
+    else if (e.kind == ShopKind::Gold) gold += e.count;
+    else add_item(e.item->id, e.count);
+    return "";
+}
+
+void Progress::add_quick(int item_id) {
+    for (int& q : quick)
+        if (q == 0) {
+            q = item_id;
+            return;
+        }
+}
+
+void Progress::remove_quick(int slot) {
+    if (slot >= 0 && slot < kQuickSlots) quick[slot] = 0;
 }
 
 bool Progress::hero_unlocked(int id) const { return std::find(heroes.begin(), heroes.end(), id) != heroes.end(); }

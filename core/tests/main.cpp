@@ -299,6 +299,47 @@ static void boss_scenarios(const pw::GameData& data, pw::ResourceLibrary& res) {
         CHECK(!a.world.unit(m) || a.world.unit(m)->state == pw::State::Dead);
         std::printf("mercenary: gap %.0f px, dies with hero\n", gap);
     }
+    {  // предметы в бою (Inventory::UseItem): зелья, перезарядка, эликсиры, наёмник, возрождение, пушка
+        Arena a(data, res);
+        auto& w = a.world;
+        auto item = [&](int id) { return *data.item(id); };
+        pw::Unit* h = w.mutable_unit(w.hero_id());
+        h->hp = 10;
+        h->mp = 0;
+        CHECK(w.use_item(item(1), 0) == "no_item");
+        CHECK(w.use_item(item(1), 1) == "" && h->hp == std::min(h->max_hp, 160) && w.item_cooldown(1) == 3.f);
+        CHECK(w.use_item(item(1), 1) == "inventory_time");
+        CHECK(w.use_item(item(10), 1) == "" && h->mp == std::min(h->max_mp, 150));
+        for (float t = 0; t < 3.1f; t += dt) w.step(dt);
+        CHECK(w.item_cooldown(1) == 0 && w.use_item(item(1), 1) == "");
+        // Эликсиры не складываются; бафф скорости +50 % держится, пока идёт таймер.
+        float speed = w.unit(w.hero_id())->speed;
+        CHECK(w.use_item(item(13), 1) == "" && w.use_item(item(12), 1) == "already_use_potion");
+        w.step(dt);
+        CHECK(std::abs(w.unit(w.hero_id())->speed - speed * 1.5f) < 0.5f && w.item_timers().speed_up > 29.f);
+        CHECK(w.use_item(item(19), 1) == "" && w.use_item(item(17), 1) == "no_npc" && w.use_item(item(20), 1) == "no_npc");
+        // Наёмник — один на бой.
+        CHECK(w.use_item(item(8), 1) == "" && w.unit(w.mercenary_id()) && w.use_item(item(9), 1) == "already_use_mercenary");
+        // Пушка перед героем: свободное место — ставится, повторно туда же — нет места.
+        size_t towers = 0;
+        for (auto& u : w.units()) towers += u.kind == pw::Kind::Tower && u.side == pw::Side::Player;
+        h = w.mutable_unit(w.hero_id());
+        h->x = a.cx, h->y = a.cy, h->dir = 0;
+        CHECK(w.use_item(item(18), 1) == "" && w.use_item(item(18), 1) == "inventory_time");
+        size_t towers2 = 0;
+        for (auto& u : w.units()) towers2 += u.kind == pw::Kind::Tower && u.side == pw::Side::Player && u.name == "mushroom_tower";
+        CHECK(towers2 == 1);
+        CHECK(w.use_item(item(16), 1) == "");
+        // Мёртвому герою помогает только свиток возрождения; эликсиры сгорают.
+        doom(w, w.hero_id());
+        w.step(dt);
+        w.step(dt);
+        CHECK(w.use_item(item(2), 1) == "error_use_item" && w.item_timers().speed_up == 0);
+        CHECK(w.use_item(item(3), 1) == "");
+        w.step(dt);
+        CHECK(w.unit(w.hero_id())->state != pw::State::Dead && w.use_item(item(3), 1) == "error_use_item");
+        std::printf("items: potions, elixirs, mercenary, cannon, regen ok (towers %zu)\n", towers);
+    }
 }
 
 // Герой арены: без крита и регенерации, ставится в точку, полное MP.
@@ -570,13 +611,13 @@ static void progress_scenarios(const pw::GameData& data) {
     CHECK(picks["sp"] > 50 && picks["sp"] < 150 && picks["leaf"] > 130 && picks["leaf"] < 270 && picks["item"] > 800);
 
     // Сохранение туда-обратно.
-    p.items[3] = 4;
+    p.add_item(3, 4);
     p.hero_stats[1] = {1, 2, 3, 4, 5};
     std::string path = (std::filesystem::temp_directory_path() / "pw_progress_test.xml").string();
     CHECK(p.save(path));
     pw::Progress r;
     CHECK(r.load(path));
-    CHECK(r.gold == p.gold && r.leaf == p.leaf && r.sp == p.sp && r.stage == 6 && r.items[3] == 4);
+    CHECK(r.gold == p.gold && r.leaf == p.leaf && r.sp == p.sp && r.stage == 6 && r.item_count(3) == 4);
     CHECK(r.hero_stats == p.hero_stats && r.record(5).best == p.record(5).best && r.record(5).grade == p.record(5).grade);
     CHECK(r.stage_open(6, 0) && r.stage_open(5, 2) && !r.stage_open(7, 0));
     std::filesystem::remove(path);
@@ -623,6 +664,45 @@ static void progress_scenarios(const pw::GameData& data) {
         pw::Progress empty;
         empty.unequip_unit(0);
         CHECK(empty.check_start(data, 2) == "unit_zero");
+    }
+
+    // Магазин и инвентарь (Shop::PopupMethod, PlayManager::AddItemOwn/UseItemOwn, быстрые ячейки).
+    {
+        CHECK(data.items().size() == 20 && data.item(1)->type == pw::ItemType::HpPotion && data.item(1)->time == 3 &&
+              !data.item(5)->leaf && data.item(7)->type == pw::ItemType::Mercenary && data.item(7)->value == 301 &&
+              data.item(3)->name == "regen hero" && data.item(20)->type == pw::ItemType::HealNpc);
+        auto& shop = data.shop_items();
+        CHECK(shop.size() == 24 && shop.back().kind == pw::ShopKind::Sp && shop.back().price() == 100 &&
+              shop.back().pay_leaf() && shop[5].item->id == 3 && shop[5].price() == 150 && shop[5].pay_leaf());
+        CHECK(data.shop_gold().size() == 3 && data.shop_gold()[0].count == 2500 && data.shop_gold()[0].price() == 40);
+        pw::Progress q;
+        CHECK(q.buy_shop(shop[0]) == "no_gold");  // красное зелье: 250 золота
+        q.gold = 1000;
+        CHECK(q.buy_shop(shop[0]) == "" && q.gold == 750 && q.item_count(1) == 1);
+        CHECK(q.buy_shop(shop[1]) == "no_gold" && q.item_count(1) == 1);  // x10 — 2500
+        CHECK(q.buy_shop(shop.back()) == "no_leaf");
+        q.leaf = 150;
+        CHECK(q.buy_shop(shop.back()) == "" && q.sp == 5 && q.leaf == 50);
+        CHECK(q.buy_shop(data.shop_gold()[0]) == "" && q.gold == 3250 && q.leaf == 10);
+        for (int id = 100; q.items.size() < 24; ++id) q.add_item(id, 1);
+        CHECK(q.buy_shop(shop[2]) == "inven_full" && q.buy_shop(shop[0]) == "" && q.item_count(1) == 2);
+        // Расход: на нуле вид уходит из списка, порядок остальных сохраняется.
+        CHECK(q.consume_item(100) && q.items.size() == 23 && q.items[0].id == 1 && q.items[1].id == 101);
+        CHECK(!q.consume_item(100) && q.consume_item(1) && q.item_count(1) == 1);
+        q.add_quick(1);
+        q.add_quick(101);
+        q.add_quick(102);
+        q.add_quick(103);  // все заняты
+        CHECK((q.quick == std::array<int, 3>{1, 101, 102}));
+        q.remove_quick(1);
+        q.add_quick(103);
+        CHECK((q.quick == std::array<int, 3>{1, 103, 102}));
+        std::string path3 = (std::filesystem::temp_directory_path() / "pw_progress_test3.xml").string();
+        CHECK(q.save(path3));
+        pw::Progress r3;
+        CHECK(r3.load(path3) && r3.quick == q.quick && r3.items.size() == q.items.size() &&
+              r3.items[1].id == 101 && r3.item_count(1) == 1 && r3.sp == 5);
+        std::filesystem::remove(path3);
     }
 
     std::vector<pw::WorldmapStage> wm;

@@ -73,6 +73,17 @@ public:
     String buy_unit_slot();
     String buy_standby(bool all_stages);
     String check_start() const;
+    // Предметы и магазин. Каталог: [{id, name, icon, title, info, leaf, cost, time}].
+    Array get_items() const;
+    // Позиции магазина вкладки "item" | "gold": [{kind, item, count, leaf, price, discount, icon, title, comment}].
+    Array get_shop(const String& tab) const;
+    String buy_shop(const String& tab, int index);
+    void add_quick(int item_id);
+    void remove_quick(int slot);
+    // В бою: предмет из инвентаря (Inventory::UseItem), при успехе −1 штука. "" — применён, иначе id строки.
+    String use_item(int item_id);
+    double item_cooldown(int item_id) const;
+    Dictionary get_item_timers() const;
     // Итог текущего боя кампании (stage — номер стадии): начисления и данные для экрана результатов.
     Dictionary finish_stage(int stage, int difficulty);
 
