@@ -6,7 +6,10 @@
 
 ## Сборка и проверка
 - Ресурсы (один раз): `python3 tools/import_apk.py <APK>` → `data/` (XOR 0x86 .dat → .xml). В git не попадают.
-- `./build.sh` — godot-cpp (сабмодуль), ядро, `bin/libplantswar.so`, прогон боя `./build/pw_tests data stage_001 240`.
+- `./build.sh` — godot-cpp (сабмодуль), ядро, `bin/libplantswar.so`, прогон боя `./build/pw_tests data stage_001 240`
+  и кампании за бота-героя `./build/pw_tests data campaign 1 30` (`PW_TRACE=1` — ход боя раз в 10 с).
+- Бот-герой `core/src/bot.cpp` (`pw::HeroBot`) играет только приказами игрока; в сцене — клавиша A или `-- --auto=1`
+  (без окна: `godot --headless --path . -- --auto=1 --speed=8` печатает `result:` и выходит).
 - Godot 4.7.2 из Steam: `~/.local/share/Steam/steamapps/common/Godot Engine/godot.x11.opt.tools.64`.
   Снимок без ручной игры: `godot --path . -- --shot=out.png --shot-at=8 [--zoom=0.6 --speed=3 --stage=stage_002 --hero=2]`
   (открывает окно на пару секунд). Отладка модели: `godot --headless --path . -s tools/dump_model.gd -- leafy`.

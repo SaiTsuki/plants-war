@@ -16,6 +16,7 @@ add_library(pw_core STATIC
   core/src/grid.cpp
   core/src/model.cpp
   core/src/world.cpp
+  core/src/bot.cpp
 )
 target_include_directories(pw_core PUBLIC core/include)
 target_link_libraries(pw_core PUBLIC pugixml::pugixml)

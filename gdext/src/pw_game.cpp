@@ -72,6 +72,7 @@ bool PWGame::start(const String& stage, int hero_unit_id, int difficulty) {
     s.stage = str(stage);
     s.hero_unit_id = hero_unit_id;
     s.difficulty = difficulty;
+    bot_ = pw::HeroBot{};
     if (!world_->start(s)) {
         error_ = world_->error();
         world_.reset();
@@ -81,7 +82,9 @@ bool PWGame::start(const String& stage, int hero_unit_id, int difficulty) {
 }
 
 void PWGame::step(double dt) {
-    if (world_) world_->step(float(dt));
+    if (!world_) return;
+    world_->step(float(dt));
+    if (autoplay_) bot_.update(*world_, float(dt));
 }
 
 void PWGame::order_move(const Vector2& pos) {
@@ -206,6 +209,8 @@ void PWGame::_bind_methods() {
     ClassDB::bind_method(D_METHOD("load", "data_dir"), &PWGame::load);
     ClassDB::bind_method(D_METHOD("start", "stage", "hero_unit_id", "difficulty"), &PWGame::start);
     ClassDB::bind_method(D_METHOD("step", "dt"), &PWGame::step);
+    ClassDB::bind_method(D_METHOD("set_autoplay", "on"), &PWGame::set_autoplay);
+    ClassDB::bind_method(D_METHOD("get_autoplay"), &PWGame::get_autoplay);
     ClassDB::bind_method(D_METHOD("order_move", "pos"), &PWGame::order_move);
     ClassDB::bind_method(D_METHOD("order_attack", "unit_id"), &PWGame::order_attack);
     ClassDB::bind_method(D_METHOD("get_units"), &PWGame::get_units);

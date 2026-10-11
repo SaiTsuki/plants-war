@@ -1,7 +1,9 @@
 // Консольные проверки ядра: загрузка данных, ресурсы, прогон боя без графики.
 //   ./build/pw_tests [data_dir] [stage] [seconds]
+//   ./build/pw_tests [data_dir] campaign [first] [last] [difficulty]  — стадии подряд за бота-героя
 #include <algorithm>
 #include <vector>
+#include "pw/bot.hpp"
 #include "pw/data.hpp"
 #include "pw/model.hpp"
 #include "pw/world.hpp"
@@ -18,6 +20,92 @@ static int fails = 0;
             ++fails;                                                \
         }                                                           \
     } while (0)
+
+// Кампания за бота. Герой каждую стадию начинает с 1-го уровня (ObjectManager::Initialize удаляет его
+// в PlayScene::InitStage). Зачёт — бой закончился за 15 мин игры (победой или поражением).
+// Очки характеристик: в среднем 2 за пройденную стадию (награда sp 1..3), поровну в атаку, броню и HP.
+static int run_campaign(const pw::GameData& data, pw::ResourceLibrary& res, int first, int last, int difficulty) {
+    const int hero_level = 1;
+    int won = 0;
+    for (int n = first; n <= last; ++n) {
+        char name[32];
+        std::snprintf(name, sizeof name, "stage_%03d", n);
+        pw::World world(data, res);
+        pw::StageSetup setup;
+        setup.stage = name;
+        setup.difficulty = difficulty;
+        setup.hero_level = hero_level;
+        int sp = 2 * (n - 1);
+        setup.hero_stats = {sp / 3, sp / 3, 0, sp - 2 * (sp / 3), 0};
+        // Отряд: допущение — к стадии n куплены первые 3 + n/3 союзника. Не больше 6 ячеек и PLANT POINTS стадии.
+        {
+            pw::StageData sd;
+            data.load_stage(name, sd);
+            std::vector<const pw::UnitData*> npcs;
+            for (auto& [id, d] : data.units())
+                if (d.type == "npc" && d.unit_point > 0) npcs.push_back(&d);
+            std::sort(npcs.begin(), npcs.end(), [](auto a, auto b) { return a->order < b->order; });
+            npcs.resize(std::min(npcs.size(), size_t(3 + n / 3)));
+            int points = sd.unit_point;
+            // Каждый вид — одна ячейка. Сильнейшие — пока остаётся 4 очка на пару дешёвых, остальное — дешёвыми.
+            auto take = [&](const pw::UnitData* d) {
+                if (std::find(setup.unit_tray.begin(), setup.unit_tray.end(), d->id) != setup.unit_tray.end()) return;
+                setup.unit_tray.push_back(d->id);
+                points -= d->unit_point;
+            };
+            for (auto it = npcs.rbegin(); it != npcs.rend() && setup.unit_tray.size() < 4; ++it)
+                if (points - (*it)->unit_point >= 4) take(*it);
+            for (auto it = npcs.begin(); it != npcs.end() && setup.unit_tray.size() < 6; ++it)
+                if ((*it)->unit_point <= points) take(*it);
+        }
+        if (!world.start(setup)) {
+            std::printf("%s FAIL start: %s\n", name, world.error().c_str());
+            ++fails;
+            continue;
+        }
+        pw::HeroBot bot;
+        int hero_deaths = 0;
+        const bool trace = std::getenv("PW_TRACE") != nullptr;
+        float trace_t = 0;
+        const float dt = 1.f / 30.f;
+        while (world.result() == 0 && world.time() < 900.f) {
+            world.step(dt);
+            bot.update(world, dt);
+            for (auto& e : world.take_events())
+                if (e.type == pw::Event::Death && e.unit == world.hero_id()) {
+                    ++hero_deaths;
+                    if (trace) std::printf("  t=%.1f hero died at (%.0f,%.0f)\n", world.time(), e.x, e.y);
+                }
+            if (trace && (trace_t += dt) >= 10.f) {
+                trace_t = 0;
+                int npc = 0, enemy = 0, ptw = 0, etw = 0, php = 0, ehp = 0;
+                const pw::Unit* h = world.unit(world.hero_id());
+                for (auto& u : world.units()) {
+                    if (u.state == pw::State::Dead) continue;
+                    npc += u.kind == pw::Kind::Npc;
+                    enemy += u.kind == pw::Kind::Enemy;
+                    if (u.kind == pw::Kind::Tower) (u.side == pw::Side::Player ? ptw : etw)++;
+                    if (u.kind == pw::Kind::Holy) (u.side == pw::Side::Player ? php : ehp) = u.hp;
+                }
+                std::printf("  t=%5.0f npc=%2d enemy=%2d towers %d:%d holy %4d:%4d hero lvl%d hp%d/%d (%.0f,%.0f)\n",
+                            world.time(), npc, enemy, ptw, etw, php, ehp, h ? h->level : 0, h ? h->hp : 0,
+                            h ? h->max_hp : 0, h ? h->x : 0, h ? h->y : 0);
+            }
+        }
+        const pw::Unit* h = world.unit(world.hero_id());
+        int lvl = h ? h->level : hero_level;
+        const char* res_s = world.result() > 0 ? "WIN " : world.result() < 0 ? "LOSE" : "DRAW";
+        std::printf("%s up=%2d tray=%zu start_lvl=%2d %s t=%6.1f hero %2d->%2d deaths=%d kills=%d stampedes=%d\n", name,
+                    world.stage().unit_point, setup.unit_tray.size(), world.stage().start_level, res_s, world.time(), hero_level, lvl, hero_deaths, world.kills(),
+                    world.wave());
+        // Зачёт M1: бой доигрывается (нет ничьей = зависания). Поражения считаем, но не валим тест:
+        // без скиллов и предметов (M3) часть поздних стадий честно не проходится.
+        if (world.result() > 0) ++won;
+        else if (world.result() == 0) ++fails;
+    }
+    std::printf("won %d/%d\n", won, last - first + 1);
+    return fails ? 1 : 0;
+}
 
 int main(int argc, char** argv) {
     std::string root = argc > 1 ? argv[1] : "data";
@@ -46,6 +134,10 @@ int main(int argc, char** argv) {
         CHECK(!mats->empty() && !mats->front().texture.empty());
     }
     CHECK(res.animation_length("leafy", "run") > 0.5f && res.animation_length("leafy", "run") < 0.6f);
+
+    if (stage == "campaign")
+        return run_campaign(data, res, argc > 3 ? std::atoi(argv[3]) : 1, argc > 4 ? std::atoi(argv[4]) : 30,
+                            argc > 5 ? std::atoi(argv[5]) : 0);
 
     pw::World world(data, res);
     pw::StageSetup setup;

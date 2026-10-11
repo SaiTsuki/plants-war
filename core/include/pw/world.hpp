@@ -7,6 +7,7 @@
 #include "pw/grid.hpp"
 #include "pw/model.hpp"
 
+#include <array>
 #include <random>
 #include <string>
 #include <vector>
@@ -88,6 +89,8 @@ struct StageSetup {
     int hero_unit_id = 1;        // leafy
     int hero_level = 1;
     std::vector<int> unit_tray;  // NPC в союзной волне; пусто — подобрать по unit_point
+    // Очки характеристик героя из мета-игры (награда "sp"): атака, броня, скорость, HP, MP.
+    std::array<int, 5> hero_stats{};
 };
 
 class World {

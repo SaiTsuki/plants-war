@@ -54,6 +54,7 @@ func _ready() -> void:
 	if not game.start(stage, hero_unit_id, difficulty):
 		_fatal("Стадия не запустилась: " + game.error())
 		return
+	game.set_autoplay(args.get("auto", "0") == "1")
 	add_child(models.build_ground(game.get_map()))
 	bars.draw.connect(_draw_bars)
 	_play_music("bgm.mp3", true)
@@ -247,6 +248,9 @@ func _finish(win: bool) -> void:
 	banner.text += "\n[R] — заново"
 	banner.visible = true
 	_play_music("bgm_stageclear.mp3" if win else "bgm_missionfail.mp3", false)
+	print("result: %s t=%.1f" % ["win" if win else "lose", float(game.get_status().time)])
+	if game.get_autoplay() and DisplayServer.get_name() == "headless":
+		get_tree().quit()
 
 
 func _play_sound(name: String) -> void:
@@ -337,6 +341,9 @@ func _unhandled_input(event: InputEvent) -> void:
 		match event.keycode:
 			KEY_SPACE:
 				follow_hero = true
+			KEY_A:
+				game.set_autoplay(not game.get_autoplay())
+				follow_hero = true
 			KEY_R:
 				get_tree().reload_current_scene()
 			KEY_ESCAPE:
@@ -372,6 +379,8 @@ func _update_hud() -> void:
 			hero.mp, hero.max_mp, st.hero_exp, st.hero_exp_next])
 	if float(st.get("hero_respawn", 0.0)) > 0.0:
 		lines.append("Возрождение через %.0f с" % st.hero_respawn)
+	if game.get_autoplay():
+		lines.append("АВТОБОЙ (A — выключить)")
 	lines.append("Время %d:%02d   Стадо %d   Убито %d" % [
 		int(st.time) / 60, int(st.time) % 60, st.wave, st.kills])
 	info.text = "\n".join(lines)

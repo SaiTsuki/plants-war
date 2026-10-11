@@ -20,6 +20,7 @@ constexpr int kHolyHp = 1500;           // HolyObject::HolyObject; броня 0 
 constexpr float kHolyPulse = 1.5f;      // HolyObject::Update: раз в 1500 мс
 constexpr float kHolyHealRadius = 100.f;  // ObjectManager::Update: CheckClashForRadius(100) + size/2
 constexpr int kHolyHealHp = 25, kHolyHealMp = 15;
+constexpr size_t kTraySlots = 6;        // PlayManager::EquipUnit: ячейки +0x88..+0x9c
 constexpr int kMaxNpc = 50;             // ObjectManager::CreateNpc: 50 ячеек
 constexpr float kUnitHeight = 12.f;     // высота вылета снаряда
 
@@ -73,8 +74,6 @@ void World::setup_from_unit_data(Unit& u, const UnitData& d, int level) {
     int old_max = u.max_hp;
     u.max_hp = d.hp + l * d.grow_hp;
     u.max_mp = d.mp + l * d.grow_mp;
-    u.hp = old_max > 0 ? std::max(1, u.hp * u.max_hp / old_max) : u.max_hp;
-    u.mp = std::min(u.mp ? u.mp : u.max_mp, u.max_mp);
     u.speed = float(d.speed + l * d.grow_speed);
     u.power = d.power + l * d.grow_power;
     u.armor = d.armor + l * d.grow_armor;
@@ -83,6 +82,17 @@ void World::setup_from_unit_data(Unit& u, const UnitData& d, int level) {
     u.range = float(d.range + l * d.grow_range);
     u.heal_hp = d.heal_hp + l * d.grow_heal_hp;
     u.heal_mp = d.heal_mp + l * d.grow_heal_mp;
+    if (u.kind == Kind::Hero) {
+        // Unit::UpdateUnitData (тип 3): очки характеристик героя из PlayManager+0xe0.
+        auto& p = setup_.hero_stats;
+        u.power += int(p[0] * 1.4f);
+        u.armor += int(p[1] * 1.2f);
+        u.speed += float(int(p[2] * 3.f));
+        u.max_hp += p[3] * 10;
+        u.max_mp += int(p[4] * 5.4f);
+    }
+    u.hp = old_max > 0 ? std::max(1, u.hp * u.max_hp / old_max) : u.max_hp;
+    u.mp = std::min(u.mp ? u.mp : u.max_mp, u.max_mp);
     u.splash = float(d.weapon_option + l * d.weapon_grow_option);
     u.weapon = data_.weapon(d.weapon_id);
     u.exp_reward = d.exp;
@@ -168,13 +178,14 @@ bool World::start(const StageSetup& setup) {
     }
 
     if (setup_.unit_tray.empty()) {
-        // По умолчанию открыты самые ранние союзники; набираем их по очереди, пока хватает PLANT POINTS.
+        // По умолчанию открыты самые ранние союзники; набираем их по очереди, пока хватает PLANT POINTS
+        // и ячеек отряда (6 — PlayManager::EquipUnit).
         std::vector<const UnitData*> npcs;
         for (auto& [id, d] : data_.units())
             if (d.type == "npc" && d.unit_point > 0) npcs.push_back(&d);
         std::sort(npcs.begin(), npcs.end(), [](auto a, auto b) { return a->order < b->order; });
         int points = stage_.unit_point;
-        for (size_t i = 0; i < npcs.size() && i < 3; ++i)
+        for (size_t i = 0; i < npcs.size() && setup_.unit_tray.size() < kTraySlots; ++i)
             if (npcs[i]->unit_point <= points) {
                 setup_.unit_tray.push_back(npcs[i]->id);
                 points -= npcs[i]->unit_point;
