@@ -13,11 +13,14 @@ constexpr float kRegenPeriod = 20.f;    // PlayScene::RegenUnit: 20000 мс
 constexpr float kQueueStep = 0.3f;      // PlayScene::RegenUnit: 300 мс между выходами
 constexpr int kWavesPerStampede = 7;    // PlayScene::RegenUnit: счётчик 7
 constexpr float kCritMul = 1.5f;        // Weapon::DamageTarget
-constexpr float kFirstWave = 3.f;       // свободный параметр: задержка первой волны
-constexpr float kHeroRespawn = 10.f;    // свободный параметр: в Hero::SetStatus не разобран
-constexpr int kHolyHp = 2000;           // свободный параметр: прочность святилища
-constexpr int kHolyArmor = 5;           // свободный параметр
-constexpr float kHolyHealRadius = 90.f; // свободный параметр: лечение героя у святилища
+constexpr float kFirstWave = 5.f;       // PlayScene::InitStage: таймер волн стартует с 15000 из 20000 мс
+constexpr float kWaveLevelRate = 0.476191f;  // PlayScene::RegenUnit: уровень = int(1 + волна * 0.476191)
+constexpr float kHeroRespawnK = 11.f;   // Hero::SetStatus(DEAD): sqrt(уровень) * 11000 мс
+constexpr int kHolyHp = 1500;           // HolyObject::HolyObject; броня 0 (Unit::Unit)
+constexpr float kHolyPulse = 1.5f;      // HolyObject::Update: раз в 1500 мс
+constexpr float kHolyHealRadius = 100.f;  // ObjectManager::Update: CheckClashForRadius(100) + size/2
+constexpr int kHolyHealHp = 25, kHolyHealMp = 15;
+constexpr int kMaxNpc = 50;             // ObjectManager::CreateNpc: 50 ячеек
 constexpr float kUnitHeight = 12.f;     // высота вылета снаряда
 
 float dist(float ax, float ay, float bx, float by) { return std::hypot(bx - ax, by - ay); }
@@ -56,7 +59,8 @@ Unit& World::add_unit(Kind kind, Side side, const std::string& name) {
         for (auto& r : o->resources) u.models.push_back(r.model);
         if (!o->resources.empty()) u.model_scale = o->resources.front().scale;
     }
-    u.size = Grid::kCell * std::max(u.tiles_w, u.tiles_h);
+    // Unit::SetObjectInfo: размер = тайлы объекта * тайл карты (у святилища 3x3 — 96 px).
+    u.size = float(std::max(u.tiles_w, u.tiles_h) * std::max(1, map_.tile_w));
     units_.push_back(u);
     return units_.back();
 }
@@ -114,6 +118,10 @@ bool World::start(const StageSetup& setup) {
     wave_level_ = 0;
     waves_to_big_ = kWavesPerStampede;
     regen_timer_ = kRegenPeriod - kFirstWave;
+    wave_count_ = 1;
+    wave_unit_level_ = 1;
+    stampede_ = false;
+    holy_pulse_t_ = 0;
     queue_timer_ = 0;
     npc_queue_.clear();
     enemy_queue_.clear();
@@ -145,7 +153,6 @@ bool World::start(const StageSetup& setup) {
             if (!u.models.empty()) u.attack_len = res_.animation_length(u.models.back(), "attack");
         } else if (kind == Kind::Holy) {
             u.max_hp = u.hp = kHolyHp;
-            u.armor = kHolyArmor;
             u.attackable = false;  // святилище не стреляет, но уязвимо
             (side == Side::Player ? player_holy_ : enemy_holy_) = u.id;
         }
@@ -214,19 +221,24 @@ Unit* World::spawn_mobile(Kind kind, Side side, const UnitData& d, int level, fl
 void World::spawn_wave() {
     if (--waves_to_big_ < 1) {
         waves_to_big_ = kWavesPerStampede;
+        stampede_ = true;
         ++wave_level_;
         push(Event::BigWave, -1, wave_level_, 0, 0, "effect_warning");
     } else {
         push(Event::Wave, -1, wave_level_, 0, 0);
     }
+    // Уровень всей волны растёт с её номером, одинаково для союзников и зверей.
+    wave_unit_level_ = int(wave_count_ * kWaveLevelRate + 1.f);
+    ++wave_count_;
     for (int id : setup_.unit_tray) npc_queue_.push_back(id);
-    int mission = std::clamp(setup_.difficulty, 0, int(stage_.missions.size()) - 1);
-    if (stage_.missions.empty()) return;
-    // Свободный параметр: в "стадо" список зверей идёт дважды.
-    int reps = waves_to_big_ == kWavesPerStampede ? 2 : 1;
-    for (int r = 0; r < reps; ++r)
-        for (auto& name : stage_.missions[mission].enemies)
+    if (const Mission* m = mission())
+        for (auto& name : m->enemies)
             if (auto* d = data_.unit(name)) enemy_queue_.push_back(d->id);
+}
+
+const Mission* World::mission() const {
+    if (stage_.missions.empty()) return nullptr;
+    return &stage_.missions[std::clamp(setup_.difficulty, 0, int(stage_.missions.size()) - 1)];
 }
 
 void World::spawn_queued(float dt) {
@@ -241,27 +253,37 @@ void World::spawn_queued(float dt) {
     queue_timer_ += dt;
     if (queue_timer_ < kQueueStep) return;
     queue_timer_ -= kQueueStep;
+    // PlayScene::RegenUnit: уровень = прибавка волны + start_level стадии - 1.
+    int level = wave_unit_level_ + stage_.start_level - 1;
     if (!npc_queue_.empty()) {
         int id = npc_queue_.front();
         npc_queue_.erase(npc_queue_.begin());
         Unit* holy = get(player_holy_);
-        if (holy && holy->state != State::Dead)
-            if (auto* d = data_.unit(id)) {
-                // Уровень союзника: уровень юнита + стартовый уровень стадии - 1.
+        const UnitData* d = data_.unit(id);
+        if (holy && holy->state != State::Dead && d) {
+            // twinflower выходит парой.
+            int n = d->name == "twinflower" ? 2 : 1;
+            for (int i = 0; i < n; ++i) {
+                int alive = 0;
+                for (auto& u : units_) alive += u.kind == Kind::Npc && !u.removed;
+                if (alive >= kMaxNpc) break;
                 auto [x, y] = create_pos(*holy);
-                spawn_mobile(Kind::Npc, Side::Player, *d, setup_.npc_level + stage_.start_level - 1, x, y);
+                spawn_mobile(Kind::Npc, Side::Player, *d, level, x, y);
             }
+        }
     }
     if (!enemy_queue_.empty()) {
         int id = enemy_queue_.front();
         enemy_queue_.erase(enemy_queue_.begin());
         Unit* holy = get(enemy_holy_);
-        if (holy && holy->state != State::Dead)
-            if (auto* d = data_.unit(id)) {
+        const UnitData* d = data_.unit(id);
+        if (holy && holy->state != State::Dead && d)
+            for (int i = 0; i < (stampede_ ? 2 : 1); ++i) {
                 auto [x, y] = create_pos(*holy);
-                // Свободный параметр: звери растут на уровень с каждым "стадом".
-                spawn_mobile(Kind::Enemy, Side::Enemy, *d, stage_.start_level + wave_level_, x, y);
+                spawn_mobile(Kind::Enemy, Side::Enemy, *d, level, x, y);
             }
+        // Стадо кончается, когда вышел последний зверь волны.
+        if (enemy_queue_.empty()) stampede_ = false;
     }
 }
 
@@ -287,11 +309,10 @@ void World::order_attack(int unit_id) {
 }
 
 int World::hero_exp_next() const {
-    // Свободный параметр: формула AttackableUnit::CalcExp не разобрана; порог = exp героя * уровень.
+    // AttackableUnit::CalcExp: ((L+2)*7)^2 - ((L+1)*7)^2 = 49 * (2L + 3).
     const Unit* h = unit(hero_);
-    const UnitData* d = data_.unit(setup_.hero_unit_id);
     int lvl = h ? h->level : setup_.hero_level;
-    return (d ? d->exp : 500) * lvl;
+    return 49 * (2 * lvl + 3);
 }
 
 bool World::in_reach(const Unit& u, const Unit& t) const {
@@ -430,13 +451,20 @@ void World::kill(Unit& u, Unit* killer) {
     if (u.kind == Kind::Tower || u.kind == Kind::Holy) grid_.block_tiles(int(u.x / map_.tile_w - u.tiles_w * 0.5f),
                                                                          int(u.y / map_.tile_h - u.tiles_h * 0.5f),
                                                                          u.tiles_w, u.tiles_h, false);
-    if (u.id == hero_) hero_respawn_ = kHeroRespawn;
+    if (u.id == hero_) hero_respawn_ = std::sqrt(float(u.level)) * kHeroRespawnK;
     if (u.side == Side::Enemy && killer && killer->side == Side::Player) {
         ++kills_;
-        // Опыт получает герой (AttackableUnit::ReturnExpToHero), кто бы ни добил.
+        // AttackableUnit::ReturnExpToHero: опыт идёт герою, кто бы ни добил, если герой жив и
+        // не дальше своего радиуса поиска (300 px). В кампании опыт делится на долю
+        // n / (n + число стад), где n — длина списка зверей миссии: стадо удваивает зверей.
         Unit* h = get(hero_);
-        if (h && h->state != State::Dead) {
-            hero_exp_ += u.exp_reward;
+        if (h && h->state != State::Dead && dist(h->x, h->y, u.x, u.y) <= kScanRadius) {
+            int exp = u.exp_reward;
+            if (const Mission* m = mission(); m && !m->enemies.empty()) {
+                float n = float(m->enemies.size());
+                exp = int(exp * (n / (n + wave_level_)));
+            }
+            hero_exp_ += exp;
             while (hero_exp_ >= hero_exp_next()) {
                 hero_exp_ -= hero_exp_next();
                 if (auto* d = data_.unit(h->unit_id)) setup_from_unit_data(*h, *d, h->level + 1);
@@ -476,13 +504,6 @@ void World::update_unit(Unit& u, float dt) {
         u.regen_t -= 1.f;
         u.hp = std::min(u.max_hp, u.hp + u.heal_hp);
         u.mp = std::min(u.max_mp, u.mp + u.heal_mp);
-        if (u.id == hero_) {
-            const Unit* holy = unit(player_holy_);
-            if (holy && dist(u.x, u.y, holy->x, holy->y) < kHolyHealRadius + holy->size * 0.5f) {
-                u.hp = std::min(u.max_hp, u.hp + std::max(1, u.max_hp / 20));
-                u.mp = std::min(u.max_mp, u.mp + std::max(1, u.max_mp / 20));
-            }
-        }
     }
     if (!u.attackable) return;
 
@@ -598,6 +619,21 @@ void World::separate(float dt) {
     }
 }
 
+void World::holy_heal(float dt) {
+    // HolyObject::Update + ObjectManager::Update: раз в 1.5 с святилище лечит героя рядом.
+    holy_pulse_t_ += dt;
+    if (holy_pulse_t_ < kHolyPulse) return;
+    holy_pulse_t_ -= kHolyPulse;
+    Unit* holy = get(player_holy_);
+    Unit* h = get(hero_);
+    if (!holy || !h || holy->state == State::Dead || h->state == State::Dead) return;
+    if (dist(h->x, h->y, holy->x, holy->y) > kHolyHealRadius + holy->size * 0.5f) return;
+    h->hp = std::min(h->max_hp, h->hp + kHolyHealHp);
+    h->mp = std::min(h->max_mp, h->mp + kHolyHealMp);
+    push(Event::Effect, h->id, 0, h->x, h->y, "heal");
+    push(Event::Sound, h->id, 0, h->x, h->y, "effect_hprecorvery");
+}
+
 void World::step(float dt) {
     if (result_ != 0) dt *= 0.f;
     time_ += dt;
@@ -606,6 +642,7 @@ void World::step(float dt) {
         if (!units_[i].removed) update_unit(units_[i], dt);
     update_projectiles(dt);
     separate(dt);
+    holy_heal(dt);
 
     if (hero_respawn_ > 0 && result_ == 0) {
         hero_respawn_ -= dt;

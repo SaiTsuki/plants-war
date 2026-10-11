@@ -1,5 +1,7 @@
 // Консольные проверки ядра: загрузка данных, ресурсы, прогон боя без графики.
 //   ./build/pw_tests [data_dir] [stage] [seconds]
+#include <algorithm>
+#include <vector>
 #include "pw/data.hpp"
 #include "pw/model.hpp"
 #include "pw/world.hpp"
@@ -53,10 +55,18 @@ int main(int argc, char** argv) {
         return 1;
     }
     CHECK(world.hero_id() >= 0);
+    // Числа из кода оригинала (см. комментарии в world.cpp).
+    CHECK(world.hero_exp_next() == 245);  // AttackableUnit::CalcExp(1)
+    for (auto& u : world.units())
+        if (u.kind == pw::Kind::Holy) CHECK(u.max_hp == 1500 && u.armor == 0 && u.size == 96);
     std::printf("stage %s map %s %dx%d, units %zu\n", stage.c_str(), world.stage().map.c_str(), world.map().w,
                 world.map().h, world.units().size());
 
     int deaths = 0, hits = 0, waves = 0, shots = 0;
+    float first_wave = -1;
+    std::vector<int> wave_levels;  // уровень первого зверя каждой волны
+    bool level_pending = false;
+    int wave_id0 = 0;  // id юнитов, вышедших до объявления волны
     float dt = 1.f / 30.f;
     for (int i = 0; i < int(seconds / dt) && world.result() == 0; ++i) {
         world.step(dt);
@@ -64,7 +74,20 @@ int main(int argc, char** argv) {
             if (e.type == pw::Event::Death) ++deaths;
             if (e.type == pw::Event::Hit) ++hits;
             if (e.type == pw::Event::Shot) ++shots;
-            if (e.type == pw::Event::Wave || e.type == pw::Event::BigWave) ++waves;
+            if (e.type == pw::Event::Wave || e.type == pw::Event::BigWave) {
+                ++waves;
+                if (first_wave < 0) first_wave = world.time();
+                level_pending = true;
+                for (auto& u : world.units()) wave_id0 = std::max(wave_id0, u.id);
+            }
+        }
+        if (level_pending) {
+            for (auto& u : world.units())
+                if (u.kind == pw::Kind::Enemy && u.id > wave_id0) {
+                    wave_levels.push_back(u.level);
+                    level_pending = false;
+                    break;
+                }
         }
         if (i % int(30 / dt) == 0) {
             int npc = 0, enemy = 0;
@@ -81,6 +104,14 @@ int main(int argc, char** argv) {
     std::printf("waves=%d shots=%d hits=%d deaths=%d kills=%d result=%d t=%.1f\n", waves, shots, hits, deaths,
                 world.kills(), world.result(), world.time());
     CHECK(waves > 0 && hits > 0 && deaths > 0);
+    CHECK(first_wave > 4.9f && first_wave < 5.1f);  // PlayScene::InitStage: 15000 из 20000 мс
+    // PlayScene::RegenUnit: прибавка уровня int(1 + n * 0.476191) для волн 1..5: 1 1 2 2 3.
+    const int expect[] = {1, 1, 2, 2, 3};
+    for (size_t i = 0; i < wave_levels.size() && i < 5; ++i)
+        CHECK(wave_levels[i] == expect[i] + world.stage().start_level - 1);
+    std::printf("first_wave=%.2f wave_levels:", first_wave);
+    for (int l : wave_levels) std::printf(" %d", l);
+    std::printf("\n");
 
     std::printf(fails ? "FAILED %d\n" : "OK\n", fails);
     return fails ? 1 : 0;

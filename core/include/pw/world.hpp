@@ -88,7 +88,6 @@ struct StageSetup {
     int hero_unit_id = 1;        // leafy
     int hero_level = 1;
     std::vector<int> unit_tray;  // NPC в союзной волне; пусто — подобрать по unit_point
-    int npc_level = 1;
 };
 
 class World {
@@ -111,7 +110,7 @@ public:
     int hero_id() const { return hero_; }
     int result() const { return result_; }  // 0 — идёт бой, 1 — победа, -1 — поражение
     float time() const { return time_; }
-    int wave() const { return wave_level_; }
+    int wave() const { return wave_level_; }  // число "стад" с начала боя
     int kills() const { return kills_; }
     int hero_exp() const { return hero_exp_; }
     int hero_exp_next() const;
@@ -139,6 +138,8 @@ private:
     void kill(Unit& u, Unit* killer);
     void update_projectiles(float dt);
     void separate(float dt);
+    void holy_heal(float dt);
+    const Mission* mission() const;
     void check_result();
     void push(Event::Type t, int unit, int value, float x, float y, std::string name = {});
 
@@ -161,13 +162,17 @@ private:
     int kills_ = 0;
 
     // Волны (PlayScene::RegenUnit): раз в 20 с, юниты выходят по одному раз в 0.3 с,
-    // каждая 7-я волна — "стадо" с предупреждением и ростом уровня зверей.
+    // каждая 7-я волна — "стадо": каждый зверь выходит парой.
     float regen_timer_ = 0, queue_timer_ = 0;
     int waves_to_big_ = 7, wave_level_ = 0;
+    int wave_count_ = 1;     // PlayManager+0x2c: номер следующей волны
+    int wave_unit_level_ = 1;  // PlayManager+0x24: прибавка уровня юнитов текущей волны
+    bool stampede_ = false;  // PlayScene+0x38
     std::vector<int> npc_queue_, enemy_queue_;
 
     int hero_exp_ = 0;
     float hero_respawn_ = 0;
+    float holy_pulse_t_ = 0;  // HolyObject+0x138
 };
 
 }  // namespace pw
