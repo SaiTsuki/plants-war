@@ -272,6 +272,7 @@ Array PWGame::get_skills() const {
         d["id"] = k.skill->id;
         std::string title = data_.text("skill_name_" + std::to_string(k.skill->id));
         d["name"] = gstr(title.empty() ? k.skill->name : title);
+        d["icon"] = gstr(k.skill->name);  // ролик skill_icon_ani — имя скилла из skill_list
         d["active"] = k.skill->active;
         d["level"] = k.level;
         d["next_hero_level"] = k.level < 3 ? k.skill->lv[k.level] : 0;
@@ -487,7 +488,7 @@ Array PWGame::get_items() const {
 
 static const std::vector<pw::ShopEntry>* shop_tab(const pw::GameData& data, const String& tab) {
     std::string t = str(tab);
-    return t == "item" ? &data.shop_items() : t == "gold" ? &data.shop_gold() : nullptr;
+    return t == "item" ? &data.shop_items() : t == "gold" ? &data.shop_gold() : t == "leaf" ? &data.shop_leaf() : nullptr;
 }
 
 Array PWGame::get_shop(const String& tab) const {
@@ -496,7 +497,8 @@ Array PWGame::get_shop(const String& tab) const {
     if (!list) return out;
     for (auto& e : *list) {
         Dictionary d;
-        d["kind"] = e.kind == pw::ShopKind::Item ? "item" : e.kind == pw::ShopKind::Sp ? "sp" : "gold";
+        d["kind"] = e.kind == pw::ShopKind::Item ? "item" : e.kind == pw::ShopKind::Sp ? "sp"
+                  : e.kind == pw::ShopKind::Gold ? "gold" : "leaf";
         d["item"] = e.item ? e.item->id : 0;
         d["count"] = e.count;
         d["leaf"] = e.pay_leaf();
@@ -519,6 +521,12 @@ Array PWGame::get_shop(const String& tab) const {
             d["icon"] = "sp";
             d["title"] = "Stat Point";
             d["comment"] = gstr(data_.text("shop_sp"));
+            d["new"] = false;
+        } else if (e.kind == pw::ShopKind::Leaf) {
+            std::string what = std::to_string(e.count) + " " + data_.text("leaf");
+            d["icon"] = "leaf";
+            d["title"] = gstr(what);
+            d["comment"] = "Free";
             d["new"] = false;
         } else {
             std::string what = std::to_string(e.count) + " " + data_.text("gold");

@@ -323,6 +323,13 @@ std::pair<float, float> World::create_pos(const Unit& holy) const {
     float r = holy.size * 0.5f + 20.f;
     float j = jitter(rng);
     float x = holy.x + dx * r - dy * j, y = holy.y + dy * r + dx * j;
+    // Ближайшая свободная область 2×2 клетки (юнит 1×1 тайл), по препятствиям и занятости; нет — как есть.
+    int bx = int(std::floor(x / Grid::kCell)) - 1, by = int(std::floor(y / Grid::kCell)) - 1;
+    for (int rr = 0; rr < 6; ++rr)
+        for (int oy = -rr; oy <= rr; ++oy)
+            for (int ox = -rr; ox <= rr; ++ox)
+                if ((std::abs(ox) == rr || std::abs(oy) == rr) && grid_.area_free(bx + ox, by + oy, 2, 2, 0))
+                    return {float(bx + ox + 1) * Grid::kCell, float(by + oy + 1) * Grid::kCell};
     auto [cx, cy] = grid_.cell_of(x, y);
     auto [fx, fy] = grid_.nearest_free(cx, cy);
     return grid_.center_of(fx, fy);
@@ -334,6 +341,8 @@ Unit* World::spawn_mobile(Kind kind, Side side, const UnitData& d, int level, fl
     setup_from_unit_data(u, d, level);
     u.x = x;
     u.y = y;
+    u.foot = std::max(u.tiles_w, u.tiles_h) * std::max(1, map_.tile_w / Grid::kCell);  // SetObjectInfo: тайлы·2
+    anchor(u);
     u.dir = side == Side::Player ? -0.785f : 2.356f;
     u.attack_len = res_.animation_length(u.models.front(), "attack");
     u.end_len = res_.animation_length(u.models.front(), "end");
@@ -442,10 +451,9 @@ std::string World::use_item(const ItemData& it, int owned) {
         Unit* holy = get(player_holy_);
         if (!holy) return "error_use_item";
         auto [x, y] = create_pos(*holy);
-        h->x = x, h->y = y;
+        place(*h, x, y);
         h->has_order = false;
         h->target = -1;
-        h->path.clear();
         h->skill_slot = -1;
         h->skill_phase = SkillPhase::None;
         h->state = State::Idle;
@@ -512,9 +520,7 @@ std::string World::use_item(const ItemData& it, int owned) {
         if (!td) return "error_use_item";
         int tx = int(float(int(h->x / map_.tile_w)) + 2.f * std::cos(h->dir));
         int ty = int(float(int(h->y / map_.tile_h)) + 2.f * std::sin(h->dir));
-        for (int y = ty * 2; y < ty * 2 + 4; ++y)
-            for (int x = tx * 2; x < tx * 2 + 4; ++x)
-                if (grid_.blocked(x, y)) return "no_tower_area";
+        if (!grid_.area_free(tx * 2, ty * 2, 4, 4, 0)) return "no_tower_area";  // препятствия и юниты
         Unit& u = add_unit(Kind::Tower, Side::Player, td->name);
         u.x = (tx + u.tiles_w * 0.5f) * map_.tile_w;
         u.y = (ty + u.tiles_h * 0.5f) * map_.tile_h;
@@ -725,7 +731,77 @@ void World::find_target(Unit& u) {
     u.target = best;
 }
 
-void World::move_towards(Unit& u, float gx, float gy, float dt) {
+std::pair<int, int> World::foot_cell(const Unit& u, float x, float y) const {
+    // Unit::CalcDetailPos: угол области — позиция минус полразмера, в детальных клетках.
+    float half = u.foot * Grid::kCell * 0.5f;
+    return {int(std::floor((x - half) / Grid::kCell)), int(std::floor((y - half) / Grid::kCell))};
+}
+
+void World::anchor(Unit& u) {
+    if (!u.movable || u.anchored) return;
+    auto [cx, cy] = foot_cell(u, u.x, u.y);
+    u.cell_x = cx, u.cell_y = cy;
+    // Unit::SetDetailMap: занято другими — юнит стоит, не держа клеток, до первого шага.
+    if (grid_.area_free(cx, cy, u.foot, u.foot, u.id)) {
+        grid_.occupy(cx, cy, u.foot, u.foot, u.id);
+        u.anchored = true;
+    }
+}
+
+void World::unanchor(Unit& u) {
+    if (u.anchored) grid_.release(u.cell_x, u.cell_y, u.foot, u.foot, u.id);
+    u.anchored = false;
+}
+
+void World::place(Unit& u, float x, float y) {
+    unanchor(u);
+    u.x = x, u.y = y;
+    u.stepping = false;
+    u.local.clear();
+    u.path.clear();
+    u.path_i = 0;
+    anchor(u);
+}
+
+MoveResult World::move_towards(Unit& u, float gx, float gy, float dt) {
+    // MoveableUnit::Move/NextMovePath/MakeDetailPath: дальний путь — по препятствиям карты, без юнитов;
+    // ближний — A* в окне 16×16 детальных клеток вокруг юнита по занятости (чужие юниты — стены), до 4 шагов,
+    // потом заново. Шаг: освободить свою область, занять соседнюю; занята — вернуть свою и перестроить путь.
+    auto walk = [&](float step) {
+        float d = dist(u.x, u.y, u.step_x, u.step_y);
+        if (d > 0.01f) u.dir = std::atan2(u.step_y - u.y, u.step_x - u.x);
+        if (d <= step) {
+            u.x = u.step_x, u.y = u.step_y;
+            u.stepping = false;
+            return step - d;
+        }
+        u.x += (u.step_x - u.x) / d * step;
+        u.y += (u.step_y - u.y) / d * step;
+        return 0.f;
+    };
+    // Юнита переставили извне (телепорт без place): занятая область осталась на старом месте.
+    float half_foot = u.foot * Grid::kCell * 0.5f;
+    if (!u.stepping && (!u.anchored || dist(u.x, u.y, u.cell_x * Grid::kCell + half_foot,
+                                            u.cell_y * Grid::kCell + half_foot) > Grid::kCell)) {
+        unanchor(u);
+        anchor(u);
+        u.local.clear();
+    }
+    float step = u.speed * dt;
+    if (u.stepping) {
+        step = walk(step);
+        u.state = State::Move;
+        if (u.stepping || step <= 0) return MoveResult::Moving;
+    }
+    auto goal = foot_cell(u, gx, gy);
+    auto cur = std::make_pair(u.cell_x, u.cell_y);
+    if (!u.anchored) cur = foot_cell(u, u.x, u.y);
+    if (cur == goal) {
+        u.state = State::Idle;
+        u.wait_t = 0;
+        return MoveResult::Arrived;
+    }
+    // Дальний путь (как раньше: детальная сетка препятствий, сглаживание по прямой видимости).
     u.repath_t -= dt;
     if (u.repath_t <= 0 || dist(gx, gy, u.path_goal_x, u.path_goal_y) > 24.f || u.path_i >= u.path.size()) {
         u.repath_t = 1.0f;
@@ -733,8 +809,8 @@ void World::move_towards(Unit& u, float gx, float gy, float dt) {
         u.path_goal_y = gy;
         u.path.clear();
         u.path_i = 0;
+        u.local.clear();
         auto cells = grid_.find_path(grid_.cell_of(u.x, u.y), grid_.cell_of(gx, gy));
-        // Сглаживание: оставляем только точки, которые не видно напрямую.
         float px = u.x, py = u.y;
         for (size_t i = 0; i < cells.size(); ++i) {
             auto [cx, cy] = grid_.center_of(cells[i].first, cells[i].second);
@@ -746,25 +822,58 @@ void World::move_towards(Unit& u, float gx, float gy, float dt) {
             u.path.push_back({cx, cy});
             px = cx, py = cy;
         }
-        if (!u.path.empty() && !grid_.blocked(grid_.cell_of(gx, gy).first, grid_.cell_of(gx, gy).second))
-            u.path.back() = {gx, gy};
+        if (!u.path.empty()) u.path.back() = {gx, gy};
+        if (u.path.empty()) {
+            u.state = State::Idle;
+            return MoveResult::Unreachable;
+        }
     }
-    if (u.path_i >= u.path.size()) {
-        u.state = State::Idle;
-        return;
-    }
+    // Точка дальнего пути, пройденная — следующая; цель ближнего пути — её клетка, но не дальше окна.
     auto [wx, wy] = u.path[u.path_i];
-    float d = dist(u.x, u.y, wx, wy);
-    float step = u.speed * dt;
-    if (d <= step) {
-        u.x = wx, u.y = wy;
+    float cx = u.x, cy = u.y;
+    if (dist(cx, cy, wx, wy) < Grid::kCell * 1.5f && u.path_i + 1 < u.path.size()) {
         ++u.path_i;
-    } else {
-        u.x += (wx - u.x) / d * step;
-        u.y += (wy - u.y) / d * step;
+        wx = u.path[u.path_i].first, wy = u.path[u.path_i].second;
     }
-    if (d > 0.01f) u.dir = std::atan2(wy - u.y, wx - u.x);
+    const int half = 8;  // AStar::SetOffset(x − 8, y − 8), окно 16×16
+    float reach = (half - 1) * Grid::kCell;
+    float d = dist(cx, cy, wx, wy);
+    float tx = d > reach ? cx + (wx - cx) / d * reach : wx, ty = d > reach ? cy + (wy - cy) / d * reach : wy;
+    auto lgoal = foot_cell(u, tx, ty);
+    if (u.local_i >= u.local.size() || u.local_steps >= 4) {
+        u.local = grid_.local_path(cur, lgoal, u.foot, u.foot, u.id, half, 96);
+        u.local_i = 0;
+        u.local_steps = 0;
+    }
+    if (u.local_i >= u.local.size()) {
+        // Шагнуть некуда (окружён или упёрся): ждать. Долго — цель недостижима.
+        u.wait_t += dt;
+        u.state = State::Idle;
+        u.local.clear();
+        return u.wait_t > 2.f ? MoveResult::Unreachable : MoveResult::Waiting;
+    }
+    auto next = u.local[u.local_i];
+    unanchor(u);
+    if (!grid_.area_free(next.first, next.second, u.foot, u.foot, u.id)) {
+        anchor(u);  // вернуть свою область (если свободна)
+        u.local.clear();
+        u.wait_t += dt;
+        u.state = State::Idle;
+        return u.wait_t > 2.f ? MoveResult::Unreachable : MoveResult::Waiting;
+    }
+    grid_.occupy(next.first, next.second, u.foot, u.foot, u.id);
+    u.anchored = true;
+    u.cell_x = next.first, u.cell_y = next.second;
+    ++u.local_i;
+    ++u.local_steps;
+    u.wait_t = 0;
+    float half_px = u.foot * Grid::kCell * 0.5f;
+    u.step_x = next.first * Grid::kCell + half_px;
+    u.step_y = next.second * Grid::kCell + half_px;
+    u.stepping = true;
+    walk(step);
     u.state = State::Move;
+    return MoveResult::Moving;
 }
 
 void World::fire(Unit& u) {
@@ -1028,6 +1137,8 @@ void World::kill(Unit& u, Unit* killer) {
     u.skill_slot = -1;
     u.skill_phase = SkillPhase::None;
     push(Event::Death, u.id, 0, u.x, u.y);
+    unanchor(u);  // MoveableUnit::SetStatus(DEAD): ReleaseDetailMap
+    u.stepping = false;
     if (u.kind == Kind::Tower || u.kind == Kind::Holy) grid_.block_tiles(int(u.x / map_.tile_w - u.tiles_w * 0.5f),
                                                                          int(u.y / map_.tile_h - u.tiles_h * 0.5f),
                                                                          u.tiles_w, u.tiles_h, false);
@@ -1178,17 +1289,29 @@ void World::update_unit(Unit& u, float dt) {
     if (u.kind == Kind::Mercenary && update_merc_ai(u, dt)) return;
 
     if (u.kind == Kind::Hero && u.has_order) {
-        if (dist(u.x, u.y, u.order_x, u.order_y) < 4.f) {
+        MoveResult r = move_towards(u, u.order_x, u.order_y, dt);
+        if (r == MoveResult::Arrived || r == MoveResult::Unreachable) {
             u.has_order = false;
             u.state = State::Idle;
             u.scan_t = 0;
-        } else {
-            move_towards(u, u.order_x, u.order_y, dt);
-            if (u.state == State::Idle) u.has_order = false;  // недостижимо
         }
         return;
     }
 
+    // MoveableUnit::NextMovePath: начатый шаг в соседнюю клетку доводится до конца — атака и
+    // преследование решаются на границе клеток (занята уже следующая).
+    if (u.stepping && u.movable) {
+        float d = dist(u.x, u.y, u.step_x, u.step_y), step = u.speed * dt;
+        if (d > step) {
+            u.x += (u.step_x - u.x) / d * step;
+            u.y += (u.step_y - u.y) / d * step;
+            u.dir = std::atan2(u.step_y - u.y, u.step_x - u.x);
+            u.state = State::Move;
+            return;
+        }
+        u.x = u.step_x, u.y = u.step_y;
+        u.stepping = false;
+    }
     if (t) {
         if (in_reach(u, *t)) {
             u.dir = std::atan2(t->y - u.y, t->x - u.x);
@@ -1230,8 +1353,8 @@ bool World::update_boss_ai(Unit& u, float dt) {
     // Шаг к святилищу; true — путь пройден до конца (MoveableUnit::Move(.., true)). Если путь кончился,
     // а до святилища не дошли, растёт stuck_t.
     auto walk_home = [&](float r) {
-        move_towards(u, holy->x, holy->y, dt);
-        bool done = u.path_i >= u.path.size();
+        MoveResult mr = move_towards(u, holy->x, holy->y, dt);
+        bool done = mr == MoveResult::Arrived || mr == MoveResult::Unreachable;
         if (done && near(*holy, u.x, u.y, r)) return true;
         u.stuck_t = done ? u.stuck_t + dt : 0.f;
         return false;
@@ -1298,10 +1421,9 @@ bool World::update_merc_ai(Unit& u, float dt) {
         u.target = -1;
     }
     // AIFlow: идёт к герою до конца пути; дошёл и рядом — обратно в бой, сразу поиск цели (SetAI(0)).
-    // Свободный параметр: путь ведёт в самого героя, а клетки юниты пока не занимают (Unit::SetDetailMap),
-    // поэтому "дошёл" — ещё и вплотную к герою, иначе наёмник толкает его перед собой.
-    move_towards(u, h->x, h->y, dt);
-    bool done = u.path_i >= u.path.size() || dist(u.x, u.y, h->x, h->y) <= (u.size + h->size) * 0.5f;
+    // Путь ведёт в клетку героя, а она занята: "дошёл" — упёрся рядом (ждёт) или вплотную.
+    MoveResult mr = move_towards(u, h->x, h->y, dt);
+    bool done = mr != MoveResult::Moving || dist(u.x, u.y, h->x, h->y) <= (u.size + h->size) * 0.5f;
     if (done && near(*h, u.x, u.y, kMercNear)) {
         u.merc_ai = MercAi::Normal;
         find_target(u);
@@ -1591,30 +1713,6 @@ void World::update_beams(float dt) {
     beams_.erase(std::remove_if(beams_.begin(), beams_.end(), [](auto& b) { return !b.alive; }), beams_.end());
 }
 
-void World::separate(float dt) {
-    // Мягкое расталкивание, чтобы толпа не схлопывалась в точку (в оригинале — занятость клеток).
-    const float r = 14.f;
-    for (size_t i = 0; i < units_.size(); ++i) {
-        Unit& a = units_[i];
-        if (!a.movable || a.removed || a.state == State::Dead) continue;
-        for (size_t j = i + 1; j < units_.size(); ++j) {
-            Unit& b = units_[j];
-            if (!b.movable || b.removed || b.state == State::Dead) continue;
-            float dx = b.x - a.x, dy = b.y - a.y, d = std::hypot(dx, dy);
-            if (d >= r) continue;
-            if (d < 0.01f) dx = 1, dy = 0, d = 1;
-            float push = std::min((r - d) * 0.5f, 60.f * dt);
-            float ux = dx / d * push, uy = dy / d * push;
-            auto try_move = [&](Unit& u, float mx, float my) {
-                auto [cx, cy] = grid_.cell_of(u.x + mx, u.y + my);
-                if (!grid_.blocked(cx, cy)) u.x += mx, u.y += my;
-            };
-            try_move(a, -ux, -uy);
-            try_move(b, ux, uy);
-        }
-    }
-}
-
 void World::holy_heal(float dt) {
     // HolyObject::Update + ObjectManager::Update: раз в 1.5 с святилище лечит героя рядом.
     holy_pulse_t_ += dt;
@@ -1652,7 +1750,6 @@ void World::step(float dt) {
         if (!units_[i].removed) update_unit(units_[i], dt);
     update_projectiles(dt);
     update_beams(dt);
-    separate(dt);
     holy_heal(dt);
 
     if (hero_respawn_ > 0 && result_ == 0) {
@@ -1663,7 +1760,7 @@ void World::step(float dt) {
             Unit* holy = get(player_holy_);
             if (h && holy) {
                 auto [x, y] = create_pos(*holy);
-                h->x = x, h->y = y;
+                place(*h, x, y);
                 h->hp = h->max_hp;
                 h->mp = h->max_mp;
                 h->state = State::Idle;

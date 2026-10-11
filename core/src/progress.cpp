@@ -292,6 +292,7 @@ std::string Progress::buy_shop(const ShopEntry& e) {
     if (!pay(e.pay_leaf(), e.price(), err)) return err;
     if (e.kind == ShopKind::Sp) sp += e.count;
     else if (e.kind == ShopKind::Gold) gold += e.count;
+    else if (e.kind == ShopKind::Leaf) leaf += e.count;
     else add_item(e.item->id, e.count);
     return "";
 }

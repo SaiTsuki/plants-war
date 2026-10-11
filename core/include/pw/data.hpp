@@ -160,8 +160,9 @@ struct ItemData {
     int value = 0;         // +0x2c: HP/MP зелья, % лечения, id наёмника, длительность эликсира, с
 };
 
-// Позиция магазина (shop_list.xml, SHOP_DATA): предмет пачкой, очки sp или золото за листья.
-enum class ShopKind { Item = 0, Sp = 1, Gold = 2 };
+// Позиция магазина (shop_list.xml, SHOP_DATA): предмет пачкой, очки sp, золото за листья.
+// Leaf — пачки leaf_shop_global, в оригинале за деньги; в порте листья бесплатны (цена 0).
+enum class ShopKind { Item = 0, Sp = 1, Gold = 2, Leaf = 3 };
 struct ShopEntry {
     ShopKind kind = ShopKind::Item;
     const ItemData* item = nullptr;  // [0]
@@ -205,9 +206,10 @@ public:
     const PriceList& prices() const { return prices_; }
     const ItemData* item(int id) const;
     const std::map<int, ItemData>& items() const { return items_; }
-    // Shop: вкладка ITEM (item_list) и GOLD (gold_list). Листья за деньги (leaf_shop_*) не переносятся.
+    // Shop: вкладки ITEM (item_list), GOLD (gold_list), LEAF (leaf_shop_global — бесплатно).
     const std::vector<ShopEntry>& shop_items() const { return shop_items_; }
     const std::vector<ShopEntry>& shop_gold() const { return shop_gold_; }
+    const std::vector<ShopEntry>& shop_leaf() const { return shop_leaf_; }
 
     const std::map<int, UnitData>& units() const { return units_; }
     const std::map<int, WeaponData>& weapons() const { return weapons_; }
@@ -228,7 +230,7 @@ private:
     std::map<std::string, std::map<std::string, std::string>> strings_;
     PriceList prices_;
     std::map<int, ItemData> items_;
-    std::vector<ShopEntry> shop_items_, shop_gold_;
+    std::vector<ShopEntry> shop_items_, shop_gold_, shop_leaf_;
 };
 
 }  // namespace pw

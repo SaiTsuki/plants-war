@@ -7,10 +7,10 @@ signal used(item_id: int)  # предмет применён (расход уж�
 
 const UiView := preload("res://scripts/ui_view.gd")
 const PAGE := 12
-const COLS := 6
-## Свободный параметр: сетка как на вкладке ITEM подготовки (2 ряда по 6), центр — по стрелкам y = −79.
-const TOP := -103.0
-const STEP := Vector2(44, 48)
+const COLS := 4
+## Inventory::Initialize: IconSlideBar 224×168 от (−105, −154), ячейка 42, зазор 14×10 — сетка 4×3.
+const ORIGIN := Vector2(-105, -154)
+const STEP := Vector2(56, 52)
 
 var game: PWGame
 var models: PWModels
@@ -35,7 +35,7 @@ func setup(g: PWGame, m: PWModels, shop_overlay: Control) -> void:
 	for i in PAGE:
 		# item_sel_ui в бою — с inventory_ani (main_resourcelist), в меню — с main_ani.
 		var c := _make("item_sel_ui", "inventory_ani")
-		c.offset = Vector2(STEP.x * (i % COLS - (COLS - 1) * 0.5), TOP + STEP.y * (i / COLS))
+		c.offset = ORIGIN + Vector2(STEP.x * (i % COLS), STEP.y * (i / COLS)) + Vector2(21, 21)
 		c.pressed.connect(_on_cell.bind(i))
 		cells.append(c)
 	popup = _make("popup_ui")

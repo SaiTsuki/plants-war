@@ -1,5 +1,8 @@
 #include "pw_models.hpp"
 
+#include <cstdlib>
+#include <filesystem>
+
 #include <godot_cpp/classes/animation.hpp>
 #include <godot_cpp/classes/animation_library.hpp>
 #include <godot_cpp/classes/animation_player.hpp>
@@ -42,6 +45,10 @@ String node_path(const pw::Model& m, int idx) {
 
 bool PWModels::load(const String& data_dir) {
     root_ = str(data_dir);
+    while (!root_.empty() && root_.back() == '/') root_.pop_back();
+    hd_.clear();
+    const char* off = std::getenv("PW_NO_HD");
+    if (!(off && *off && std::string(off) != "0") && std::filesystem::is_directory(root_ + "_hd")) hd_ = root_ + "_hd";
     if (!ani_.load(root_)) UtilityFunctions::push_warning("PWModels: ", String::utf8(ani_.error().c_str()));
     return res_.load(root_);
 }
@@ -193,8 +200,23 @@ Ref<Texture2D> PWModels::texture_abs(const std::string& path) {
     Ref<Texture2D> tex;
     Ref<Image> img = Image::load_from_file(String::utf8(path.c_str()));
     if (img.is_valid() && !img->is_empty()) {
-        img->generate_mipmaps();
-        tex = ImageTexture::create_from_image(img);
+        // Апскейл из data_hd/: те же пиксели ×4, но логический размер — как у оригинала
+        // (раскладки, атласы шрифтов и тайлов считают в пикселях оригинала).
+        Ref<Image> hd;
+        if (!hd_.empty() && path.rfind(root_ + "/", 0) == 0) {
+            std::string hp = hd_ + path.substr(root_.size());
+            if (std::filesystem::exists(hp)) hd = Image::load_from_file(String::utf8(hp.c_str()));
+        }
+        if (hd.is_valid() && !hd->is_empty()) {
+            Vector2i logical = img->get_size();
+            hd->generate_mipmaps();
+            Ref<ImageTexture> it = ImageTexture::create_from_image(hd);
+            it->set_size_override(logical);
+            tex = it;
+        } else {
+            img->generate_mipmaps();
+            tex = ImageTexture::create_from_image(img);
+        }
     } else {
         UtilityFunctions::push_warning("PWModels: нет текстуры ", String::utf8(path.c_str()));
     }

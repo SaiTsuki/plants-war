@@ -100,6 +100,14 @@ bool GameData::load(const std::string& root) {
     };
     shop("item_list", shop_items_);
     shop("gold_list", shop_gold_);
+    // Листья — внутриигровая бесплатная валюта порта: пачки глобальной версии, цена 0.
+    for (auto e : doc.child("shop_table").child("leaf_shop_global").children("item")) {
+        ShopEntry s;
+        s.kind = ShopKind::Leaf;
+        s.count = e.attribute("leaf").as_int();
+        s.leaf = true;
+        shop_leaf_.push_back(s);
+    }
 
     if (!open(doc, root + "/Data/tower_list.xml", error_)) return false;
     for (auto e : doc.child("tower_table").children("tower")) {

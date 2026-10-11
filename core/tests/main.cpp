@@ -299,6 +299,27 @@ static void boss_scenarios(const pw::GameData& data, pw::ResourceLibrary& res) {
         CHECK(!a.world.unit(m) || a.world.unit(m)->state == pw::State::Dead);
         std::printf("mercenary: gap %.0f px, dies with hero\n", gap);
     }
+    {  // занятость клеток (Unit::SetDetailMap): толпа к одной цели не пересекается; стоящего обходят
+        Arena a(data, res);
+        auto& w = a.world;
+        int target = a.dummy(0, 0);
+        std::vector<int> ids;
+        for (int i = 0; i < 8; ++i) ids.push_back(w.spawn("babybear", pw::Side::Player, 1, a.cx - 150, a.cy + (i % 2) * 4));
+        for (float t = 0; t < 8.f; t += dt) w.step(dt);
+        float min_gap = 1e9f, max_d = 0;
+        for (size_t i = 0; i < ids.size(); ++i) {
+            const pw::Unit* u = w.unit(ids[i]);
+            max_d = std::max(max_d, std::hypot(u->x - a.cx, u->y - a.cy));
+            CHECK(u->anchored && w.grid().occupant(u->cell_x, u->cell_y) == u->id);
+            for (size_t j = i + 1; j < ids.size(); ++j) {
+                const pw::Unit* v = w.unit(ids[j]);
+                min_gap = std::min(min_gap, std::max(std::abs(u->x - v->x), std::abs(u->y - v->y)));
+            }
+        }
+        CHECK(min_gap >= 31.f && max_d < 110.f);  // не ближе клетки 32 px, все дошли к цели
+        (void)target;
+        std::printf("occupancy: 8 units, min gap %.0f px, farthest %.0f px from target\n", min_gap, max_d);
+    }
     {  // предметы в бою (Inventory::UseItem): зелья, перезарядка, эликсиры, наёмник, возрождение, пушка
         Arena a(data, res);
         auto& w = a.world;
@@ -684,6 +705,9 @@ static void progress_scenarios(const pw::GameData& data) {
         q.leaf = 150;
         CHECK(q.buy_shop(shop.back()) == "" && q.sp == 5 && q.leaf == 50);
         CHECK(q.buy_shop(data.shop_gold()[0]) == "" && q.gold == 3250 && q.leaf == 10);
+        // Листья бесплатны: пачки leaf_shop_global за 0.
+        CHECK(data.shop_leaf().size() == 6 && data.shop_leaf()[5].count == 3000 && data.shop_leaf()[5].price() == 0);
+        CHECK(q.buy_shop(data.shop_leaf()[0]) == "" && q.leaf == 50);
         for (int id = 100; q.items.size() < 24; ++id) q.add_item(id, 1);
         CHECK(q.buy_shop(shop[2]) == "inven_full" && q.buy_shop(shop[0]) == "" && q.item_count(1) == 2);
         // Расход: на нуле вид уходит из списка, порядок остальных сохраняется.
@@ -700,7 +724,7 @@ static void progress_scenarios(const pw::GameData& data) {
         std::string path3 = (std::filesystem::temp_directory_path() / "pw_progress_test3.xml").string();
         CHECK(q.save(path3));
         pw::Progress r3;
-        CHECK(r3.load(path3) && r3.quick == q.quick && r3.items.size() == q.items.size() &&
+        CHECK(r3.load(path3) && r3.quick == q.quick && r3.items.size() == q.items.size() && r3.leaf == 50 &&
               r3.items[1].id == 101 && r3.item_count(1) == 1 && r3.sp == 5);
         std::filesystem::remove(path3);
     }

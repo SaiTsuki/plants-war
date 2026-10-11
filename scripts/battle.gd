@@ -28,6 +28,9 @@ var shop: Control       # магазин (scripts/shop.gd)
 var items_info := {}
 var _popup_ok := Callable()
 var menu_pause := false  # пауза на время окна предметов/магазина
+var bar: Control  # полоса скиллов и предметов, окно прокачки (scripts/battle_hud.gd)
+var ui_pause: UiView  # окно паузы (pause_ui): RESUME / RESTART / MAP
+var show_debug := false  # F1 — отладочный текст (скиллы, таймеры, стадо)
 var outcome := {}
 var paused := false
 var zoom := 0.22
@@ -95,13 +98,17 @@ func _ready() -> void:
 	if hero:
 		cam_focus = Vector2(hero.x, hero.y)
 	_sync(0.0)
-	# --open=inventory|shop: окно предметов сразу (снимки для проверки).
+	# --open=inventory|shop|upgrade|pause: окно сразу (снимки для проверки).
 	match str(args.get("open", "")):
 		"inventory":
 			_open_inventory()
 		"shop":
 			_open_inventory()
 			shop.open("item")
+		"upgrade":
+			bar.open_upgrade()
+		"pause":
+			_toggle_pause()
 
 
 func _cmdline() -> Dictionary:
@@ -417,11 +424,21 @@ func _unhandled_input(event: InputEvent) -> void:
 			else:
 				ui_popup.release(event.position)
 			return
-		for ui: UiView in [ui_result, ui_regen, ui_bottom, ui_top]:
+		var views: Array = [ui_result, ui_regen] + (bar.views() if bar and not ui_result else []) + [ui_bottom, ui_top]
+		if bar and bar.is_modal():
+			views = bar.views()
+		if ui_pause and ui_pause.visible:
+			views = [ui_pause]
+		for ui in views:
 			if ui and ui.visible and (ui.press(event.position) if event.pressed else ui.release(event.position)):
 				hit = true
 				break
-		if hit or not event.pressed or ui_result:
+		if hit or not event.pressed or ui_result or (bar and bar.is_modal()) or (ui_pause and ui_pause.visible):
+			return
+		# Скилл ждёт цель: касание — зверь или точка (PlayScene::TouchEndMain в режиме скилла).
+		if bar and bar.aiming >= 0:
+			game.use_skill(bar.aiming, _unit_at(event.position), _ground_point(event.position))
+			bar.cancel_aim()
 			return
 	if event is InputEventMouseButton and event.pressed:
 		match event.button_index:
@@ -453,12 +470,16 @@ func _unhandled_input(event: InputEvent) -> void:
 				_use_quick(event.keycode - KEY_5)
 			KEY_I:
 				_open_inventory()
+			KEY_U:
+				bar.open_upgrade()
+			KEY_F1:
+				show_debug = not show_debug
 			KEY_H:
 				game.train_hero(true)
 			KEY_J:
 				game.train_hero(false)
 			KEY_P:
-				paused = not paused
+				_toggle_pause()
 			KEY_SPACE:
 				follow_hero = true
 			KEY_A:
@@ -472,6 +493,12 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_ESCAPE:
 				if ui_popup and ui_popup.visible:
 					_on_popup("cancel")
+					return
+				if bar.is_modal():
+					bar.close_upgrade()
+					return
+				if bar.aiming >= 0:
+					bar.cancel_aim()
 					return
 				# С карты мира — назад на карту (бой не засчитывается, как "out_map" оригинала).
 				if Session.from_map:
@@ -505,6 +532,9 @@ func _update_hud() -> void:
 	var lines := PackedStringArray()
 	_update_ui(st, hero)
 	_update_regen_ui(st)
+	if bar:
+		bar.update(not hero.is_empty() and str(hero.state) != "end" and float(st.get("hero_respawn", 0.0)) <= 0.0)
+	info.visible = show_debug
 	if float(st.get("hero_respawn", 0.0)) > 0.0:
 		lines.append("Возрождение через %.0f с" % st.hero_respawn)
 	if str(st.get("boss_name", "")) != "":
@@ -582,6 +612,24 @@ func _setup_ui() -> void:
 		hud.move_child(ui_popup, -1)  # окно — над панелями боя
 	for it in game.get_items():
 		items_info[int(it.id)] = it
+	bar = preload("res://scripts/battle_hud.gd").new()
+	bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hud.add_child(bar)
+	bar.setup(game, models, hud)
+	bar.use_skill.connect(func(slot: int): game.use_skill(slot, -1, Vector2(-1, -1)))
+	bar.use_quick.connect(_use_quick)
+	bar.modal_changed.connect(func(open: bool):
+		if open and not menu_pause:
+			menu_pause = true
+			paused = true
+		elif not open:
+			_close_menu())
+	ui_pause = _make_ui("pause_ui")
+	if ui_pause:
+		ui_pause.visible = false
+		ui_pause.pressed.connect(_on_pause_button)
+		hud.move_child(ui_pause, -1)
+	hud.move_child(ui_popup, -1)
 	# Окна предметов поверх HUD: магазин — над инвентарём.
 	inventory = preload("res://scripts/inventory.gd").new()
 	shop = preload("res://scripts/shop.gd").new()
@@ -616,9 +664,40 @@ func _on_ui_button(name: String) -> void:
 		"player":
 			follow_hero = true
 		"pause":
-			paused = not paused
+			_toggle_pause()
 		"item":
 			_open_inventory()
+		"skill":
+			bar.open_upgrade()
+
+
+## Пауза (pause_ui): продолжить, заново, на карту (с карты мира) или выход.
+func _toggle_pause() -> void:
+	if ui_pause == null or result_shown or menu_pause:
+		return
+	ui_pause.visible = not ui_pause.visible
+	paused = ui_pause.visible
+	ui_pause.set_text("resume_txt", "RESUME")
+	ui_pause.set_text("restart_txt", "RESTART")
+	ui_pause.set_text("map_txt", "MAP")
+	ui_pause.set_text("quit_txt", "QUIT")
+	ui_pause.show_item("map", Session.from_map)
+	ui_pause.show_item("map_txt", Session.from_map)
+	ui_pause.show_item("quit", not Session.from_map)
+	ui_pause.show_item("quit_txt", not Session.from_map)
+
+
+func _on_pause_button(name: String) -> void:
+	_play_sound("interface_button")
+	match name:
+		"resume":
+			_toggle_pause()
+		"restart":
+			get_tree().reload_current_scene()
+		"map":
+			Session.to_worldmap()
+		"quit":
+			_quit()
 
 
 # --- Предметы: окно инвентаря, быстрые ячейки, возрождение свитком ---
@@ -752,6 +831,8 @@ func _update_ui(st: Dictionary, hero: Dictionary) -> void:
 	ui_bottom.set_fill("2_mp", Rect2(154, h - 37, mp_w, 13), Color(0, 0.45, 0.66))
 	ui_bottom.set_fill("3_exp", Rect2(74, h - 19, exp_w, 9), Color(0.96, 0.83, 0.45))
 	ui_bottom.show_item("camera_on", follow_hero)
+	# PlayScene::DrawMainUI: кнопка прокачки — пока есть очки навыка.
+	ui_bottom.show_item("skill", game.get_skill_points() > 0 and not result_shown)
 	# Текст над раскладкой — ниже верхней панели.
 	info.position.y = ui_bottom.ui_scale() * 60.0
 

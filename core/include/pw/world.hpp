@@ -40,6 +40,9 @@ struct Stats {
     float speed = 0, delay_ms = 0, range = 0;
 };
 
+// Итог шага движения (MoveableUnit::Move/NextMovePath): идёт, ждёт освобождения клеток, дошёл, не дойти.
+enum class MoveResult { Moving, Waiting, Arrived, Unreachable };
+
 // Фазы применения скилла героем (Hero::Update, команда 3 и статусы 6/7/9/8).
 enum class SkillPhase { None, Approach, Prep, Cast, Channel, End };
 
@@ -91,9 +94,19 @@ struct Unit {
     float order_x = 0, order_y = 0;
     bool forced_target = false;  // герой атакует указанную цель, а не ближайшую
 
-    std::vector<std::pair<float, float>> path;
+    std::vector<std::pair<float, float>> path;  // дальний путь (AStar +0x138): точки по препятствиям карты
     size_t path_i = 0;
     float path_goal_x = -1, path_goal_y = -1, repath_t = 0;
+    // Занятость клеток (Unit+0xe0..+0xec): область foot×foot детальных клеток с углом (cell_x, cell_y).
+    int foot = 2;
+    int cell_x = 0, cell_y = 0;
+    bool anchored = false;   // область занята (SetDetailMap удался)
+    std::vector<std::pair<int, int>> local;  // ближний путь (AStar +0x1a8), клетки-углы
+    size_t local_i = 0;
+    int local_steps = 0;     // MoveableUnit+0x234: шагов с последнего MakeDetailPath
+    bool stepping = false;   // идёт в соседнюю клетку (MoveableUnit+0x221)
+    float step_x = 0, step_y = 0;  // её центр (MoveableUnit+0x224/+0x228)
+    float wait_t = 0;        // сколько стоим, не находя свободной клетки
     float scan_t = 0, regen_t = 0;
     float dead_t = 0;
     std::vector<Buff> buffs;
@@ -266,7 +279,11 @@ private:
     void update_boss_regen(float dt);
     void give_boss_exp(const Unit& dead);
     bool in_reach(const Unit& u, const Unit& t) const;
-    void move_towards(Unit& u, float gx, float gy, float dt);
+    MoveResult move_towards(Unit& u, float gx, float gy, float dt);
+    std::pair<int, int> foot_cell(const Unit& u, float x, float y) const;  // Unit::CalcDetailPos
+    void anchor(Unit& u);    // Unit::SetDetailMap на текущем месте
+    void unanchor(Unit& u);  // Unit::ReleaseDetailMap
+    void place(Unit& u, float x, float y);  // телепорт: освободить, переставить, занять
     void fire(Unit& u);
     void undergo(Unit* attacker, Unit& t, int damage, const std::string& effect);
     void damage_target(Unit* owner, Unit& t, int damage, const WeaponData* w);
@@ -282,7 +299,6 @@ private:
     void update_beams(float dt);
     void kill(Unit& u, Unit* killer);
     void update_projectiles(float dt);
-    void separate(float dt);
     void holy_heal(float dt);
     const Mission* mission() const;
     void check_result();

@@ -59,6 +59,7 @@ private:
     Ref<Material> material(const pw::Material& m);
 
     std::string root_;
+    std::string hd_;  // data_hd/ (tools/upscale.py): текстуры ×4; пусто — нет или выключено (PW_NO_HD=1)
     pw::ResourceLibrary res_;
     pw::AniLibrary ani_;
     std::map<std::string, Ref<Texture2D>> textures_;

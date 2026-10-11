@@ -20,11 +20,12 @@ const UNIT_STEP := 52.0
 const UNIT_ROW_STEP := 60.0
 const TRAY_Y := 75.0
 const TRAY_STEP := 50.0
-## Инвентарь (SettingScene::TouchEndItem): 12 предметов на страницу (сетка — свободный параметр: 2 ряда по 6).
+## Инвентарь (SettingScene::InitItemList): IconSlideBar 224×168 от (−105, −135), ячейка 42, зазор 14×10 —
+## сетка 4×3, 12 предметов на страницу.
 const ITEM_PAGE := 12
-const ITEM_COLS := 6
-const ITEM_TOP := -80.0
-const ITEM_STEP := Vector2(44, 48)
+const ITEM_COLS := 4
+const ITEM_ORIGIN := Vector2(-105, -135)
+const ITEM_STEP := Vector2(56, 52)
 const STAT_NAMES := ["power", "defense", "speed", "hp", "mp"]
 const STAT_KEYS := ["power", "armor", "speed", "hp", "mp"]
 
@@ -342,7 +343,8 @@ func _owned(id: int) -> int:
 
 
 func _item_pos(i: int) -> Vector2:
-	return Vector2(ITEM_STEP.x * (i % ITEM_COLS - (ITEM_COLS - 1) * 0.5), ITEM_TOP + ITEM_STEP.y * (i / ITEM_COLS))
+	# IconSlideBar::AlignIcon: столбец·(ячейка + зазор) + полъячейки.
+	return ITEM_ORIGIN + Vector2(ITEM_STEP.x * (i % ITEM_COLS), ITEM_STEP.y * (i / ITEM_COLS)) + Vector2(21, 21)
 
 
 func _on_item_cell(i: int, name: String) -> void:
