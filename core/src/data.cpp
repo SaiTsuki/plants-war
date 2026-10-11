@@ -286,4 +286,18 @@ bool GameData::load_map(const std::string& file, MapData& out) const {
     return out.w > 0 && out.h > 0;
 }
 
+bool GameData::load_worldmap(std::vector<WorldmapStage>& out) const {
+    pugi::xml_document doc;
+    std::string err;
+    if (!open(doc, root_ + "/Data/worldmap_data.xml", err)) return false;
+    out.clear();
+    for (auto e : doc.child("worldmap").children("stage")) {
+        WorldmapStage w;
+        w.num = e.attribute("num").as_int();
+        std::sscanf(e.attribute("pos").as_string("0 0"), "%f %f", &w.x, &w.y);
+        out.push_back(w);
+    }
+    return !out.empty();
+}
+
 }  // namespace pw

@@ -220,6 +220,7 @@ bool World::start(const StageSetup& setup) {
     kills_ = 0;
     hero_exp_ = 0;
     hero_respawn_ = 0;
+    hero_deaths_ = 0;
     boss_ = merc_ = -1;
     boss_exp_ = boss_kills_ = 0;
     boss_regen_t_ = kBossFirst;
@@ -844,7 +845,10 @@ void World::kill(Unit& u, Unit* killer) {
     if (u.kind == Kind::Tower || u.kind == Kind::Holy) grid_.block_tiles(int(u.x / map_.tile_w - u.tiles_w * 0.5f),
                                                                          int(u.y / map_.tile_h - u.tiles_h * 0.5f),
                                                                          u.tiles_w, u.tiles_h, false);
-    if (u.id == hero_) hero_respawn_ = std::sqrt(float(u.level)) * kHeroRespawnK;
+    if (u.id == hero_) {
+        hero_respawn_ = std::sqrt(float(u.level)) * kHeroRespawnK;
+        ++hero_deaths_;
+    }
     // Npc/Tower/Hero::SetStatus(DEAD) -> ReturnExpToBoss.
     if (u.side == Side::Player && (u.kind == Kind::Hero || u.kind == Kind::Npc || u.kind == Kind::Mercenary ||
                                    u.kind == Kind::Tower))

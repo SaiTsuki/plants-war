@@ -1,5 +1,7 @@
 #include "pw_game.hpp"
 
+#include <filesystem>
+
 #include <godot_cpp/core/class_db.hpp>
 #include <godot_cpp/variant/packed_int32_array.hpp>
 #include <godot_cpp/variant/packed_string_array.hpp>
@@ -72,6 +74,7 @@ bool PWGame::start(const String& stage, int hero_unit_id, int difficulty) {
     s.stage = str(stage);
     s.hero_unit_id = hero_unit_id;
     s.difficulty = difficulty;
+    s.hero_stats = progress_.hero_stats;
     bot_ = pw::HeroBot{};
     if (!world_->start(s)) {
         error_ = world_->error();
@@ -287,6 +290,104 @@ Dictionary PWGame::get_effect(const String& name) const {
     return d;
 }
 
+bool PWGame::load_progress(const String& path) {
+    std::string p = str(path);
+    if (!std::filesystem::exists(p)) {
+        progress_.reset();
+        return true;
+    }
+    if (!progress_.load(p)) {
+        error_ = progress_.error();
+        return false;
+    }
+    return true;
+}
+
+bool PWGame::save_progress(const String& path) {
+    if (progress_.save(str(path))) return true;
+    error_ = "не записалось сохранение " + str(path);
+    return false;
+}
+
+void PWGame::reset_progress() { progress_.reset(); }
+
+Dictionary PWGame::get_progress() const {
+    const pw::Progress& p = progress_;
+    Dictionary d;
+    d["gold"] = p.gold;
+    d["leaf"] = p.leaf;
+    d["sp"] = p.sp;
+    d["stage"] = p.stage;
+    d["difficulty"] = p.difficulty;
+    d["hero"] = p.hero;
+    d["stars"] = p.total_stars();
+    d["infinity_best"] = p.infinity_best;
+    Array clears;
+    for (int i = 0; i < 3; ++i) clears.push_back(p.clears(i));
+    d["clears"] = clears;
+    Array stages;
+    for (int n = 1; n <= pw::Progress::kStages; ++n) {
+        const pw::StageRecord& r = p.record(n);
+        Dictionary e;
+        e["open"] = r.open;
+        e["hard_open"] = r.hard_open;
+        e["hell_open"] = r.hell_open;
+        e["grade"] = Array::make(r.grade[0], r.grade[1], r.grade[2]);
+        e["best"] = Array::make(r.best[0], r.best[1], r.best[2]);
+        stages.push_back(e);
+    }
+    d["stages"] = stages;
+    Dictionary items;
+    for (auto [id, n] : p.items) items[id] = n;
+    d["items"] = items;
+    return d;
+}
+
+void PWGame::select_stage(int stage, int difficulty) {
+    if (!progress_.stage_open(stage, difficulty)) return;
+    progress_.stage = stage;
+    progress_.difficulty = difficulty;
+}
+
+Array PWGame::get_worldmap() const {
+    Array out;
+    std::vector<pw::WorldmapStage> wm;
+    data_.load_worldmap(wm);
+    for (auto& w : wm) {
+        Dictionary d;
+        d["num"] = w.num;
+        d["x"] = w.x;
+        d["y"] = w.y;
+        out.push_back(d);
+    }
+    return out;
+}
+
+Dictionary PWGame::finish_stage(int stage, int difficulty) {
+    Dictionary d;
+    if (!world_ || world_->result() == 0 || stage < 1 || stage > pw::Progress::kStages) return d;
+    auto& ms = world_->stage().missions;
+    if (difficulty < 0 || difficulty >= int(ms.size())) return d;
+    const pw::Unit* h = world_->unit(world_->hero_id());
+    pw::StageOutcome o = progress_.settle(stage, difficulty, ms[difficulty], world_->result() > 0, world_->time(),
+                                          world_->kills(), world_->boss_kills(), world_->hero_deaths(),
+                                          h ? h->level : 1, rng_);
+    d["win"] = o.win;
+    d["score"] = o.score;
+    d["stars"] = o.stars;
+    d["gold"] = o.gold;
+    d["first_clear"] = o.first_clear;
+    d["reward_given"] = o.reward_given;
+    d["reward_type"] = gstr(o.reward_type);
+    d["reward_item"] = o.reward_item;
+    d["reward_count"] = o.reward_count;
+    d["time"] = o.time_s;
+    d["kills"] = o.kills;
+    d["boss_kills"] = o.boss_kills;
+    d["deaths"] = o.deaths;
+    return d;
+}
+
 void PWGame::_bind_methods() {
     ClassDB::bind_method(D_METHOD("load", "data_dir"), &PWGame::load);
     ClassDB::bind_method(D_METHOD("start", "stage", "hero_unit_id", "difficulty"), &PWGame::start);
@@ -310,6 +411,13 @@ void PWGame::_bind_methods() {
     ClassDB::bind_method(D_METHOD("text", "id"), &PWGame::text);
     ClassDB::bind_method(D_METHOD("get_effect", "name"), &PWGame::get_effect);
     ClassDB::bind_method(D_METHOD("error"), &PWGame::error);
+    ClassDB::bind_method(D_METHOD("load_progress", "path"), &PWGame::load_progress);
+    ClassDB::bind_method(D_METHOD("save_progress", "path"), &PWGame::save_progress);
+    ClassDB::bind_method(D_METHOD("reset_progress"), &PWGame::reset_progress);
+    ClassDB::bind_method(D_METHOD("get_progress"), &PWGame::get_progress);
+    ClassDB::bind_method(D_METHOD("select_stage", "stage", "difficulty"), &PWGame::select_stage);
+    ClassDB::bind_method(D_METHOD("get_worldmap"), &PWGame::get_worldmap);
+    ClassDB::bind_method(D_METHOD("finish_stage", "stage", "difficulty"), &PWGame::finish_stage);
 }
 
 }  // namespace godot

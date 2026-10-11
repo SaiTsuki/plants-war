@@ -5,6 +5,7 @@
 #include "pw/bot.hpp"
 #include "pw/data.hpp"
 #include "pw/model.hpp"
+#include "pw/progress.hpp"
 #include "pw/world.hpp"
 
 #include <godot_cpp/classes/ref_counted.hpp>
@@ -14,6 +15,7 @@
 #include <godot_cpp/variant/vector2.hpp>
 
 #include <memory>
+#include <random>
 
 namespace godot {
 
@@ -49,6 +51,16 @@ public:
     String text(const String& id) const;
     String error() const;
 
+    // Прогресс игрока (pw::Progress): файл сохранения, карта мира, итоги боя кампании.
+    bool load_progress(const String& path);  // нет файла — новый прогресс, true
+    bool save_progress(const String& path);
+    void reset_progress();
+    Dictionary get_progress() const;
+    void select_stage(int stage, int difficulty);
+    Array get_worldmap() const;  // [{num, x, y}]
+    // Итог текущего боя кампании (stage — номер стадии): начисления и данные для экрана результатов.
+    Dictionary finish_stage(int stage, int difficulty);
+
 protected:
     static void _bind_methods();
 
@@ -57,6 +69,8 @@ private:
     pw::ResourceLibrary res_;
     std::unique_ptr<pw::World> world_;
     pw::HeroBot bot_;
+    pw::Progress progress_;
+    std::mt19937 rng_{std::random_device{}()};
     bool autoplay_ = false;
     std::string error_;
 };

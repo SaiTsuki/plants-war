@@ -4,11 +4,13 @@
 #include <algorithm>
 #include <cmath>
 #include <map>
+#include <random>
 #include <vector>
 #include "pw/ani.hpp"
 #include "pw/bot.hpp"
 #include "pw/data.hpp"
 #include "pw/model.hpp"
+#include "pw/progress.hpp"
 #include "pw/world.hpp"
 
 #include <cstdio>
@@ -525,12 +527,72 @@ static void ani_scenarios(const std::string& root, const pw::GameData& data) {
                 lib.players().size(), layouts, items);
 }
 
+// --- Прогресс игрока: формулы итогов боя, открытие стадий, сохранение ---
+static void progress_scenarios(const pw::GameData& data) {
+    // PlayManager::GetStageReward: int(√s·180), затем ×1.2 / ×1.5.
+    CHECK(pw::Progress::stage_gold(1, 0) == 180);
+    CHECK(pw::Progress::stage_gold(4, 0) == 360 && pw::Progress::stage_gold(4, 1) == 432 &&
+          pw::Progress::stage_gold(4, 2) == 540);
+    // ClearUI::Initialize: 1 200 000 / (с + 40) + 300·боссы − 200·смерти.
+    CHECK(pw::Progress::stage_score(260, 1, 0) == 4300);
+    CHECK(pw::Progress::stage_score(5000, 0, 3) == 0);
+
+    pw::StageData sd;
+    CHECK(data.load_stage("stage_005", sd) && sd.missions.size() == 3);
+    const pw::Mission& m = sd.missions[0];  // grade1 2800, grade2 3800
+    pw::Progress p;
+    CHECK(p.stage_open(1, 0) && !p.stage_open(1, 1) && !p.stage_open(2, 0));
+    std::mt19937 rng(7);
+    // Поражение: награда стадии × уровень героя / 100 + 10 за босса; стадия не открывается.
+    auto lose = p.settle(5, 0, m, false, 300, 40, 1, 2, 10, rng);
+    CHECK(lose.gold == pw::Progress::stage_gold(5, 0) * 10 / 100 + 10 && p.gold == lose.gold);
+    CHECK(!p.stage_open(6, 0) && p.record(5).best[0] == 0);
+    // Первая победа: награда миссии, 2 звезды (3000 > grade1), открыты hard и стадия 6.
+    int gold0 = p.gold;
+    auto win = p.settle(5, 0, m, true, 360, 50, 0, 0, 10, rng);
+    CHECK(win.first_clear && win.reward_given && win.score == 3000 && win.stars == 2);
+    CHECK(win.reward_count >= 1);
+    CHECK(p.record(5).grade[0] == 2 && p.stage_open(5, 1) && !p.stage_open(5, 2) && p.stage_open(6, 0));
+    CHECK(p.stage == 6 && p.difficulty == 0);
+    CHECK(p.gold - gold0 == win.gold + (win.reward_type == "gold" ? win.reward_count : 0));
+    // Повтор с худшим счётом: без награды, звёзды и рекорд не падают.
+    auto again = p.settle(5, 0, m, true, 600, 0, 0, 1, 10, rng);
+    CHECK(!again.first_clear && !again.reward_given && again.stars == 1 && p.record(5).grade[0] == 2);
+    // Победа на hard открывает hell.
+    p.settle(5, 1, sd.missions[1], true, 200, 0, 1, 0, 10, rng);
+    CHECK(p.stage_open(5, 2) && p.clears(1) == 1 && p.normal_clears() == 1);
+    // Распределение награды по весам rand: sp 1, item 2+2+3+1+1, leaf 2 — всего 12.
+    std::map<std::string, int> picks;
+    for (int i = 0; i < 1200; ++i) {
+        pw::Progress q;
+        picks[q.settle(5, 0, m, true, 360, 0, 0, 0, 1, rng).reward_type]++;
+    }
+    CHECK(picks["sp"] > 50 && picks["sp"] < 150 && picks["leaf"] > 130 && picks["leaf"] < 270 && picks["item"] > 800);
+
+    // Сохранение туда-обратно.
+    p.items[3] = 4;
+    p.hero_stats = {1, 2, 3, 4, 5};
+    std::string path = (std::filesystem::temp_directory_path() / "pw_progress_test.xml").string();
+    CHECK(p.save(path));
+    pw::Progress r;
+    CHECK(r.load(path));
+    CHECK(r.gold == p.gold && r.leaf == p.leaf && r.sp == p.sp && r.stage == 6 && r.items[3] == 4);
+    CHECK(r.hero_stats == p.hero_stats && r.record(5).best == p.record(5).best && r.record(5).grade == p.record(5).grade);
+    CHECK(r.stage_open(6, 0) && r.stage_open(5, 2) && !r.stage_open(7, 0));
+    std::filesystem::remove(path);
+
+    std::vector<pw::WorldmapStage> wm;
+    CHECK(data.load_worldmap(wm) && wm.size() == 100 && wm[0].num == 1 && wm[0].x == -120 && wm[0].y == 432);
+}
+
 // Кампания за бота. Герой каждую стадию начинает с 1-го уровня (ObjectManager::Initialize удаляет его
 // в PlayScene::InitStage). Зачёт — бой закончился за 15 мин игры (победой или поражением).
 // Очки характеристик: в среднем 2 за пройденную стадию (награда sp 1..3), поровну в атаку, броню и HP.
 static int run_campaign(const pw::GameData& data, pw::ResourceLibrary& res, int first, int last, int difficulty) {
     const int hero_level = 1;
     int won = 0;
+    pw::Progress progress;  // итоги боёв: счёт, звёзды, золото (сами бои идут на допущениях ниже)
+    std::mt19937 rng(1);
     for (int n = first; n <= last; ++n) {
         char name[32];
         std::snprintf(name, sizeof name, "stage_%03d", n);
@@ -607,7 +669,12 @@ static int run_campaign(const pw::GameData& data, pw::ResourceLibrary& res, int 
         // без скиллов и предметов (M3) часть поздних стадий честно не проходится.
         if (world.result() > 0) ++won;
         else if (world.result() == 0) ++fails;
+        if (world.result() != 0 && n <= pw::Progress::kStages && size_t(difficulty) < world.stage().missions.size())
+            progress.settle(n, difficulty, world.stage().missions[difficulty], world.result() > 0, world.time(),
+                            world.kills(), world.boss_kills(), world.hero_deaths(), lvl, rng);
     }
+    std::printf("stars %d, gold %d, leaf %d, sp %d\n", progress.total_stars(), progress.gold, progress.leaf,
+                progress.sp);
     std::printf("won %d/%d\n", won, last - first + 1);
     return fails ? 1 : 0;
 }
@@ -644,6 +711,7 @@ int main(int argc, char** argv) {
     weapon_scenarios(data, res);
     boss_scenarios(data, res);
     skill_scenarios(data, res);
+    progress_scenarios(data);
     if (stage == "campaign")
         return run_campaign(data, res, argc > 3 ? std::atoi(argv[3]) : 1, argc > 4 ? std::atoi(argv[4]) : 30,
                             argc > 5 ? std::atoi(argv[5]) : 0);

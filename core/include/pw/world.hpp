@@ -197,6 +197,7 @@ public:
     float time() const { return time_; }
     int wave() const { return wave_level_; }  // число "стад" с начала боя
     int kills() const { return kills_; }
+    int hero_deaths() const { return hero_deaths_; }  // PlayManager+0x1c (Hero::SetStatus DEAD)
     int hero_exp() const { return hero_exp_; }
     int hero_exp_next() const;
     float hero_respawn() const { return hero_respawn_; }
@@ -305,6 +306,7 @@ private:
     std::array<SkillSlot, 4> skills_{};
     int skill_points_ = 0;  // PlayManager+0x28
     float hero_respawn_ = 0;
+    int hero_deaths_ = 0;
     float holy_pulse_t_ = 0;  // HolyObject+0x138
 };
 

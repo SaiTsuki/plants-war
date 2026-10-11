@@ -131,6 +131,12 @@ struct StageData {
     std::vector<Mission> missions;  // по сложности: normal, hard, hell
 };
 
+// Точка стадии на карте мира (worldmap_data): смещение от центра листа по X и сверху по Y, px.
+struct WorldmapStage {
+    int num = 0;
+    float x = 0, y = 0;
+};
+
 class GameData {
 public:
     // root — каталог data/ (содержимое assets/res оригинала).
@@ -152,6 +158,8 @@ public:
 
     bool load_stage(const std::string& file, StageData& out) const;  // "stage_001"
     bool load_map(const std::string& file, MapData& out) const;      // "map_01.xml"
+    // WorldmapScene::LoadWorldmapData: 100 стадий, по 50 на лист карты.
+    bool load_worldmap(std::vector<WorldmapStage>& out) const;
 
     const std::map<int, UnitData>& units() const { return units_; }
     const std::map<int, WeaponData>& weapons() const { return weapons_; }

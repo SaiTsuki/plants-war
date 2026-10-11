@@ -8,6 +8,9 @@
 - Ресурсы (один раз): `python3 tools/import_apk.py <APK>` → `data/` (XOR 0x86 .dat → .xml). В git не попадают.
 - `./build.sh` — godot-cpp (сабмодуль), ядро, `bin/libplantswar.so`, прогон боя `./build/pw_tests data stage_001 240`
   и кампании за бота-героя `./build/pw_tests data campaign 1 30` (`PW_TRACE=1` — ход боя раз в 10 с).
+- Главная сцена — карта мира (`scenes/worldmap.tscn`); прогресс — `pw::Progress` (`core/src/progress.cpp`) в `user://save.xml`.
+  Бой как с карты, с итогами в сохранение: `-- --play=N[,сложность] [--save=путь]`; `--stage/--auto/--shot` сразу открывают бой
+  без сохранения. Снимок карты: `-- --map-shot=out.png [--save=путь]`.
 - Бот-герой `core/src/bot.cpp` (`pw::HeroBot`) играет только приказами игрока; в сцене — клавиша A или `-- --auto=1`
   (без окна: `godot --headless --path . -- --auto=1 --speed=8` печатает `result:` и выходит).
 - Godot 4.7.2 из Steam: `~/.local/share/Steam/steamapps/common/Godot Engine/godot.x11.opt.tools.64`.

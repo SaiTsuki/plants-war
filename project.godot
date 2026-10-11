@@ -5,9 +5,13 @@ config_version=5
 [application]
 
 config/name="Plants War"
-run/main_scene="res://scenes/battle.tscn"
+run/main_scene="res://scenes/worldmap.tscn"
 config/features=PackedStringArray("4.7", "Forward Plus")
 config/icon="res://icon.svg"
+
+[autoload]
+
+Session="*res://scripts/session.gd"
 
 [display]
 

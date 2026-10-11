@@ -20,6 +20,8 @@ const UiView := preload("res://scripts/ui_view.gd")
 var ui_top: UiView  # раскладки оригинала (UI/*.xml)
 var ui_bottom: UiView
 var ui_wave: UiView
+var ui_result: UiView  # итоги боя с карты мира: complete_ui (ClearUI) или failure_ui (GameoverUI)
+var outcome := {}
 var paused := false
 var zoom := 0.22
 var cam_focus := Vector2.ZERO
@@ -51,6 +53,13 @@ func _ready() -> void:
 	stage = args.get("stage", stage)
 	hero_unit_id = int(args.get("hero", hero_unit_id))
 	difficulty = int(args.get("difficulty", difficulty))
+	if Session.from_map:
+		# Бой с карты мира: стадия и сложность оттуда, герой и очки характеристик — из сохранения.
+		if not game.load_progress(Session.save_path()):
+			push_error("Сохранение не читается: " + game.error())
+		stage = "stage_%03d" % Session.stage
+		difficulty = Session.difficulty
+		hero_unit_id = int(game.get_progress().hero)
 	shot_path = args.get("shot", "")
 	shot_at = float(args.get("shot-at", "3"))
 	if args.has("zoom"):
@@ -225,13 +234,74 @@ func _announce(text: String) -> void:
 
 func _finish(win: bool) -> void:
 	result_shown = true
-	banner.text = "STAGE CLEAR!" if win else "MISSION FAILED"
-	banner.text += "\n[R] — заново"
-	banner.visible = true
 	_play_music("bgm_stageclear.mp3" if win else "bgm_missionfail.mp3", false)
 	print("result: %s t=%.1f" % ["win" if win else "lose", float(game.get_status().time)])
+	if Session.from_map:
+		outcome = game.finish_stage(Session.stage, Session.difficulty)
+		if not game.save_progress(Session.save_path()):
+			push_error(game.error())
+		_show_result(win)
+	else:
+		banner.text = "STAGE CLEAR!" if win else "MISSION FAILED"
+		banner.text += "\n[R] — заново"
+		banner.visible = true
 	if game.get_autoplay() and DisplayServer.get_name() == "headless":
 		_quit()
+
+
+## ClearUI::Initialize / GameoverUI: время, убитые звери-герои, смерти, счёт, золото, звёзды, награда.
+func _show_result(win: bool) -> void:
+	ui_result = _make_ui("complete_ui" if win else "failure_ui")
+	if ui_result == null:
+		return
+	ui_result.pressed.connect(_on_result_button)
+	# Панели боя под итогами не нужны: нижняя закрывала бы кнопки MAP/NEXT.
+	for ui: UiView in [ui_top, ui_bottom]:
+		if ui:
+			ui.visible = false
+	ui_result.set_text("gold_num", str(int(outcome.get("gold", 0))))
+	if not win:
+		ui_result.set_text("retry_txt", "RETRY")
+		ui_result.set_text("map_txt", "MAP")
+		return
+	var t := int(outcome.time)
+	ui_result.set_text("time_num", "%02d : %02d : %02d" % [t / 3600, t / 60 % 60, t % 60])
+	ui_result.set_text("kill_num", "%d Kill" % int(outcome.boss_kills))
+	ui_result.set_text("die_num", "%d Die" % int(outcome.deaths))
+	ui_result.set_text("point_num", str(int(outcome.score)))
+	for i in 3:
+		ui_result.show_item("star%d" % (i + 1), int(outcome.stars) > i)
+	ui_result.set_text("reward_txt", "REWARD")
+	var given := bool(outcome.reward_given)
+	ui_result.show_item("reward_ani", given)
+	ui_result.show_item("reward_x", not given)
+	if given:
+		var what := ""
+		match str(outcome.reward_type):
+			"item":
+				what = game.text("item_name_%d" % int(outcome.reward_item))
+			"sp":
+				what = "Stat Point"
+			var other:
+				what = game.text(other)
+		ui_result.set_text("comment_txt", "%s x%d" % [what, int(outcome.reward_count)])
+	else:
+		ui_result.set_text("comment_txt", game.text("no_reward"))
+	ui_result.set_text("map_txt", "MAP")
+	ui_result.set_text("next_txt", "NEXT")
+
+
+func _on_result_button(name: String) -> void:
+	_play_sound("interface_button")
+	match name:
+		"map":
+			Session.to_worldmap()
+		"retry":
+			get_tree().reload_current_scene()
+		"next":
+			# После победы прогресс уже стоит на следующей стадии (normal).
+			var p: Dictionary = game.get_progress()
+			Session.start_battle(int(p.stage), int(p.difficulty))
 
 
 # Выход: сначала заглушить звук, иначе играющие потоки остаются в ObjectDB при закрытии.
@@ -321,11 +391,11 @@ func _unit_at(screen: Vector2) -> int:
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
 		var hit := false
-		for ui: UiView in [ui_bottom, ui_top]:
-			if ui and (ui.press(event.position) if event.pressed else ui.release(event.position)):
+		for ui: UiView in [ui_result, ui_bottom, ui_top]:
+			if ui and ui.visible and (ui.press(event.position) if event.pressed else ui.release(event.position)):
 				hit = true
 				break
-		if hit or not event.pressed:
+		if hit or not event.pressed or ui_result:
 			return
 	if event is InputEventMouseButton and event.pressed:
 		match event.button_index:
@@ -366,8 +436,15 @@ func _unhandled_input(event: InputEvent) -> void:
 				follow_hero = true
 			KEY_R:
 				get_tree().reload_current_scene()
+			KEY_ENTER, KEY_KP_ENTER:
+				if ui_result:
+					_on_result_button("next" if ui_result.by_name.has("next") else "retry")
 			KEY_ESCAPE:
-				_quit()
+				# С карты мира — назад на карту (бой не засчитывается, как "out_map" оригинала).
+				if Session.from_map:
+					Session.to_worldmap()
+				else:
+					_quit()
 
 
 func _spawn_marker(p: Vector2) -> void:
