@@ -27,9 +27,10 @@ static int fails = 0;
 struct Arena {
     pw::World world;
     float cx = 0, cy = 0;  // точка подальше от построек и героя
-    Arena(const pw::GameData& d, pw::ResourceLibrary& r, const char* stage = "stage_001") : world(d, r) {
+    Arena(const pw::GameData& d, pw::ResourceLibrary& r, const char* stage = "stage_001", int hero = 1) : world(d, r) {
         pw::StageSetup s;
         s.stage = stage;
+        s.hero_unit_id = hero;
         s.waves = false;
         world.start(s);
         float best = -1;
@@ -45,8 +46,8 @@ struct Arena {
         int id = world.spawn("babybear", pw::Side::Enemy, 1, cx + dx, cy + dy);
         pw::Unit* u = world.mutable_unit(id);
         u->attackable = u->movable = false;
-        u->hp = u->max_hp = 100000;
-        u->armor = 0;
+        u->hp = u->max_hp = u->base.max_hp = 100000;
+        u->armor = u->base.armor = 0;
         return id;
     }
     int shooter(const char* name, int level = 1) {
@@ -163,7 +164,7 @@ static void weapon_scenarios(const pw::GameData& data, pw::ResourceLibrary& res)
 // Убить юнита "без убийцы" (через отрицательное восстановление, Unit::HealFromTime).
 static void doom(pw::World& w, int id) {
     pw::Unit* u = w.mutable_unit(id);
-    u->heal_hp = -1000000;
+    u->heal_hp = u->base.heal_hp = -1000000;
     u->regen_t = 1.f;
 }
 
@@ -251,6 +252,31 @@ static void boss_scenarios(const pw::GameData& data, pw::ResourceLibrary& res) {
         CHECK(a.world.unit(id)->level == expect && a.world.unit(id)->hp == a.world.unit(id)->max_hp);
         std::printf("boss exp: +%d -> lvl %d -> %d\n", exp, lvl, a.world.unit(id)->level);
     }
+    {  // скилл босса: bigbear (stone, дальность 180) — первый через 60 с, потом раз в 20 с;
+       // уровень 1 <= lv3 -> третий уровень скилла: 60 + 2 * 20 = 100 урона
+        Arena a(data, res, "stage_002");
+        int id = a.world.regen_boss();
+        pw::Unit* b = a.world.mutable_unit(id);
+        b->x = a.cx, b->y = a.cy;
+        b->movable = false;
+        CHECK(std::fabs(a.world.boss_skill_cd() - 60.f) < 0.01f);
+        int t = a.world.spawn("leafblower", pw::Side::Player, 1, a.cx + 150, a.cy);
+        pw::Unit* tu = a.world.mutable_unit(t);
+        tu->attackable = tu->movable = false;
+        tu->hp = tu->max_hp = tu->base.max_hp = 100000;
+        tu->armor = tu->base.armor = 0;
+        std::vector<std::pair<float, int>> hits;
+        for (float x = 0; x < 85.f; x += dt) {
+            a.world.step(dt);
+            for (auto& e : a.world.take_events())
+                if (e.type == pw::Event::Hit && e.unit == t) hits.push_back({x, e.value});
+        }
+        CHECK(hits.size() == 2 && hits[0].second == 100 && hits[0].first > 60.f && hits[0].first < 62.5f &&
+              hits[1].first - hits[0].first > 19.5f && hits[1].first - hits[0].first < 22.5f);
+        std::printf("boss skill: %zu hits", hits.size());
+        for (auto& [x, v] : hits) std::printf(" %d@%.1fs", v, x);
+        std::printf("\n");
+    }
     {  // наёмник: один на бой, уровень героя; догоняет героя; гибнет вместе с ним
         Arena a(data, res);
         pw::Unit* h = a.world.mutable_unit(a.world.hero_id());
@@ -268,6 +294,136 @@ static void boss_scenarios(const pw::GameData& data, pw::ResourceLibrary& res) {
         a.world.step(dt);
         CHECK(!a.world.unit(m) || a.world.unit(m)->state == pw::State::Dead);
         std::printf("mercenary: gap %.0f px, dies with hero\n", gap);
+    }
+}
+
+// Герой арены: без крита и регенерации, ставится в точку, полное MP.
+static pw::Unit* ready_hero(Arena& a, float x, float y) {
+    pw::Unit* h = a.world.mutable_unit(a.world.hero_id());
+    h->x = x, h->y = y;
+    h->base.critical = 0;
+    h->base.heal_hp = h->base.heal_mp = 0;
+    h->mp = h->max_mp;
+    return h;
+}
+
+static void skill_scenarios(const pw::GameData& data, pw::ResourceLibrary& res) {
+    const float dt = 1.f / 60.f;
+    {  // данные: hero_skill_list и значения по уровню
+        auto ids = data.hero_skills(1);
+        CHECK(ids.size() == 4 && ids[0] == 1 && ids[2] == 1003);
+        const pw::SkillData* k = data.skill(1);
+        CHECK(k && k->active && k->v1(1) == 70 && k->v1(3) == 120 && k->range == 180 && k->delay == 4);
+        CHECK(data.skill(1003) && !data.skill(1003)->active && data.skill(1003)->attr == pw::Attr::HpSec);
+        CHECK(data.boss_skill(205) == 2000);
+    }
+    {  // прокачка: 1 очко на старте, уровень скилла не выше 3 и не раньше lvN героя
+        Arena a(data, res);
+        CHECK(a.world.skill_points() == 1);
+        CHECK(a.world.can_learn(0) && !a.world.can_learn(3));  // Tree Meteor: lv1 = 5
+        CHECK(a.world.learn_skill(0) && a.world.skill_slots()[0].level == 1 && a.world.skill_points() == 0);
+        CHECK(!a.world.learn_skill(0) && !a.world.train_hero(true));
+    }
+    {  // Mistic Shot по цели в 100 px: подготовка 150 мс + анимация attack, урон 70, MP -30, перезарядка 4 с
+        Arena a(data, res);
+        a.world.learn_skill(0);
+        pw::Unit* h = ready_hero(a, a.cx, a.cy);
+        int d = a.dummy(100, 0);
+        int mp0 = h->mp;
+        CHECK(a.world.skill_ready(0) && a.world.skill_needs_target(0));
+        CHECK(a.world.use_skill(0, d, 0, 0));
+        float t = 0, hit_at = -1;
+        int dmg = 0;
+        for (; t < 3.f && hit_at < 0; t += dt) {
+            a.world.step(dt);
+            for (auto& e : a.world.take_events())
+                if (e.type == pw::Event::Hit && e.unit == d && hit_at < 0) hit_at = t, dmg = e.value;
+        }
+        h = a.world.mutable_unit(a.world.hero_id());
+        float cast = 0.15f + res.animation_length("leafy", "attack");
+        CHECK(dmg == 70 && h->mp == mp0 - 30 && a.world.skill_slots()[0].cd > 3.f);
+        CHECK(hit_at > cast && hit_at < cast + 0.5f);  // + полёт снаряда 100 px со скоростью 400
+        std::printf("mistic shot: %d dmg at %.2f s (cast %.2f), mp %d -> %d\n", dmg, hit_at, cast, mp0, h->mp);
+    }
+    {  // подход: цель в 400 px — герой идёт, пока до цели не станет <= 180
+        Arena a(data, res);
+        a.world.learn_skill(0);
+        ready_hero(a, a.cx - 200, a.cy);
+        int d = a.dummy(200, 0);
+        a.world.use_skill(0, d, 0, 0);
+        float cast_x = -1;
+        for (float t = 0; t < 8.f && cast_x < 0; t += dt) {
+            a.world.step(dt);
+            for (auto& e : a.world.take_events())
+                if (e.type == pw::Event::Effect && e.name == "skill") cast_x = a.world.unit(a.world.hero_id())->x;
+        }
+        float gap = a.cx + 200 - cast_x;
+        CHECK(cast_x > 0 && gap <= 180.f && gap > 170.f);
+        std::printf("skill approach: cast from %.0f px\n", gap);
+    }
+    {  // Ground Wave (round, stun): с места героя, радиус = полразмера + 100; ближний задет и оглушён, дальний нет
+        Arena a(data, res, "stage_001", 5);
+        pw::Unit* h = ready_hero(a, a.cx, a.cy);
+        h->level = 4;  // lv1 Ground Wave = 1, но проверяем и порог
+        int slot = 2;
+        CHECK(a.world.skill_slots()[slot].skill && a.world.skill_slots()[slot].skill->id == 3);
+        CHECK(a.world.learn_skill(slot) && !a.world.skill_needs_target(slot));
+        int near_d = a.dummy(80, 0), far_d = a.dummy(0, 160);
+        a.world.use_skill(slot, -1, 0, 0);
+        std::map<int, int> hits;  // только удары скилла (60 урона), без обычных атак героя
+        for (float t = 0; t < 1.5f; t += dt) {
+            a.world.step(dt);
+            for (auto& e : a.world.take_events())
+                if (e.type == pw::Event::Hit && e.value == 60) ++hits[e.unit];
+        }
+        CHECK(hits[near_d] == 1 && hits[far_d] == 0 && a.buff(near_d, pw::BuffType::Stun));
+        std::printf("ground wave: near %d far %d\n", hits[near_d], hits[far_d]);
+    }
+    {  // Berserker (бафф 0x12): атака x2, броня /2 на value_2 = 10 с
+        Arena a(data, res, "stage_001", 5);
+        pw::Unit* h = ready_hero(a, a.cx, a.cy);
+        h->level = 5;
+        a.world.mutable_unit(a.world.hero_id())->mp = 1000;
+        // Очки: 1 есть, ещё 3 — как будто за уровни; ячейка 3 — Berserker (lv1 = 5)
+        CHECK(a.world.skill_slots()[3].skill->id == 13 && a.world.learn_skill(3));
+        h = a.world.mutable_unit(a.world.hero_id());
+        h->max_mp = h->base.max_mp = h->mp = 1000;
+        int p0 = h->power, a0 = h->armor;
+        CHECK(a.world.use_skill(3, -1, 0, 0));
+        a.run(1.f);
+        h = a.world.mutable_unit(a.world.hero_id());
+        CHECK(h->power == p0 * 2 && h->armor == a0 / 2);
+        a.run(10.f);
+        h = a.world.mutable_unit(a.world.hero_id());
+        CHECK(h->power == p0 && h->armor == a0);
+        std::printf("berserker: power %d -> x2, armor %d -> /2, 10 s\n", p0, a0);
+    }
+    {  // пассивка Naiad Blessing (hp_sec 3): изученная — +3 HP/с герою, пока он жив
+        Arena a(data, res);
+        pw::Unit* h = ready_hero(a, a.cx, a.cy);
+        CHECK(!a.world.can_learn(2));  // lv1 = 2
+        h->level = 2;
+        a.world.step(dt);
+        int heal0 = a.world.unit(a.world.hero_id())->heal_hp;
+        CHECK(a.world.learn_skill(2));
+        a.world.step(dt);
+        a.world.step(dt);
+        CHECK(a.world.unit(a.world.hero_id())->heal_hp == heal0 + 3);
+        std::printf("naiad blessing: heal_hp %d -> %d\n", heal0, a.world.unit(a.world.hero_id())->heal_hp);
+    }
+    {  // Anger Overload (бафф 0x14): удар по герою — 6 молний по кругу 100 px, не чаще раза в 0.5 с
+        Arena a(data, res, "stage_001", 10);
+        ready_hero(a, a.cx, a.cy);
+        CHECK(a.world.skill_slots()[0].skill->id == 3024 && a.world.learn_skill(0));
+        CHECK(a.world.use_skill(0, -1, 0, 0));
+        a.run(1.f);
+        int d = a.dummy(60, 0);  // на пути первой молнии (100, 0)
+        pw::Unit* foe = a.world.mutable_unit(a.dummy(0, -40));
+        foe->attackable = true;  // бьёт героя
+        foe->base.power = foe->power = 30;
+        auto hits = a.run(2.f);
+        CHECK(hits[d] >= 2 && hits[d] <= 5);
+        std::printf("anger overload: %d bolts hit the dummy in 2 s\n", hits[d]);
     }
 }
 
@@ -388,6 +544,7 @@ int main(int argc, char** argv) {
 
     weapon_scenarios(data, res);
     boss_scenarios(data, res);
+    skill_scenarios(data, res);
     if (stage == "campaign")
         return run_campaign(data, res, argc > 3 ? std::atoi(argv[3]) : 1, argc > 4 ? std::atoi(argv[4]) : 30,
                             argc > 5 ? std::atoi(argv[5]) : 0);

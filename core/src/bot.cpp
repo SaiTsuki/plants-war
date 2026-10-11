@@ -12,6 +12,8 @@ constexpr float kReturnHp = 0.9f;      // возвращаться в бой
 constexpr float kSupportRadius = 250.f;  // союзники рядом с постройкой — можно штурмовать
 constexpr float kBehindFront = 40.f;   // держаться чуть позади самого дальнего союзника
 constexpr float kDefendRadius = 400.f; // звери ближе к своему святилищу — бросить всё и защищать
+constexpr float kBossBias = 150.f;     // босс в поле зрения — приоритетнее обычного зверя на столько px
+constexpr int kSparePoints = 2;        // очков навыка больше этого и учить нечего — в HP
 
 float dist(float ax, float ay, float bx, float by) { return std::hypot(bx - ax, by - ay); }
 
@@ -34,6 +36,8 @@ void HeroBot::update(World& w, float dt) {
         if (u.kind == Kind::Holy) (u.side == h->side ? own_holy : foe_holy) = &u;
     if (!own_holy || !foe_holy) return;
 
+    learn(w);
+
     float hp = float(h->hp) / float(std::max(1, h->max_hp));
     if (hp < kRetreatHp) retreating_ = true;
     if (retreating_ && hp >= kReturnHp) retreating_ = false;
@@ -53,6 +57,8 @@ void HeroBot::update(World& w, float dt) {
         go(home_x, home_y);
         return;
     }
+    if (h->skill_slot >= 0) return;  // скилл в работе — не перебивать
+    if (cast(w, *h, hp)) return;
 
     // 0. Оборона: звери у своего святилища важнее всего, что впереди.
     const Unit* best = nullptr;
@@ -74,7 +80,7 @@ void HeroBot::update(World& w, float dt) {
         if (u.kind == Kind::Tower || u.kind == Kind::Holy) continue;
         float d = dist(h->x, h->y, u.x, u.y);
         if (d > kSight) continue;
-        float score = d + 0.2f * float(u.hp);
+        float score = d + 0.2f * float(u.hp) - (u.kind == Kind::Boss ? kBossBias : 0.f);
         if (score < best_score) best_score = score, best = &u;
     }
 
@@ -108,6 +114,55 @@ void HeroBot::update(World& w, float dt) {
     }
     if (front) go(front->x - fx * kBehindFront, front->y - fy * kBehindFront);
     else go(home_x, home_y);
+}
+
+void HeroBot::learn(World& w) {
+    // Очки навыка: ульта (ячейка 3), затем активные, затем пассивки — что раньше всего можно поднять.
+    static const int order[] = {3, 0, 1, 2};
+    while (w.skill_points() > 0) {
+        bool done = false;
+        for (int lvl = 0; lvl < 3 && !done; ++lvl)
+            for (int slot : order)
+                if (w.skill_slots()[slot].level == lvl && w.can_learn(slot)) {
+                    w.learn_skill(slot);
+                    done = true;
+                    break;
+                }
+        if (done) continue;
+        if (w.skill_points() > kSparePoints) w.train_hero(true);
+        else break;
+    }
+}
+
+bool HeroBot::cast(World& w, const Unit& h, float hp) {
+    // Скиллы: сильнейший готовый. Оружие с целью — по боссу или самому здоровому зверю в досягаемости;
+    // с места героя (round, молнии) — если рядом двое и больше или босс; бафф — когда враг вплотную.
+    int best_slot = -1, best_target = -1, best_power = -1;
+    for (int slot = 0; slot < 4; ++slot) {
+        if (!w.skill_ready(slot)) continue;
+        const SkillData* k = w.skill_slots()[slot].skill;
+        int power = k->v1(w.skill_slots()[slot].level) + slot;  // при равенстве — ячейка постарше
+        if (power <= best_power) continue;
+        float reach = float(k->range) + 60.f;
+        int target = -1, near = 0;
+        bool boss = false;
+        float target_score = -1;
+        for (auto& u : w.units()) {
+            if (!alive(u) || u.side == h.side || u.side == Side::Neutral || u.kind == Kind::Holy) continue;
+            float d = dist(h.x, h.y, u.x, u.y);
+            if (d <= float(k->range) + 16.f && u.kind != Kind::Tower) ++near, boss |= u.kind == Kind::Boss;
+            if (d > reach) continue;
+            float score = float(u.hp) + (u.kind == Kind::Boss ? 100000.f : 0.f) - (u.kind == Kind::Tower ? 50000.f : 0.f);
+            if (score > target_score) target_score = score, target = u.id;
+        }
+        bool use = false;
+        if (k->type == SkillType::Buff) use = near >= 1 && hp > 0.3f;
+        else if (w.skill_needs_target(slot)) use = target >= 0;
+        else use = near >= 2 || boss;
+        if (use) best_slot = slot, best_target = target, best_power = power;
+    }
+    if (best_slot < 0) return false;
+    return w.use_skill(best_slot, w.skill_needs_target(best_slot) ? best_target : -1, 0, 0);
 }
 
 }  // namespace pw

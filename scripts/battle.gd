@@ -388,6 +388,18 @@ func _unhandled_input(event: InputEvent) -> void:
 				zoom = maxf(zoom / 1.1, 0.1)
 	elif event is InputEventKey and event.pressed and not event.echo:
 		match event.keycode:
+			KEY_1, KEY_2, KEY_3, KEY_4:
+				var slot: int = event.keycode - KEY_1
+				if event.shift_pressed:
+					game.learn_skill(slot)
+				else:
+					# Скилл с целью — по зверю под курсором, иначе в точку под курсором.
+					var mouse := get_viewport().get_mouse_position()
+					game.use_skill(slot, _unit_at(mouse), _ground_point(mouse))
+			KEY_H:
+				game.train_hero(true)
+			KEY_J:
+				game.train_hero(false)
 			KEY_SPACE:
 				follow_hero = true
 			KEY_A:
@@ -433,6 +445,27 @@ func _update_hud() -> void:
 			lines.append("Босс %s  Lv %d" % [st.boss_name, st.boss_level])
 		else:
 			lines.append("Босс %s через %.0f с" % [st.boss_name, st.boss_respawn])
+	var skill_line := PackedStringArray()
+	for k in game.get_skills():
+		var t := "%d %s" % [int(k.slot) + 1, k.name]
+		if int(k.level) == 0:
+			t += " —"
+		else:
+			t += " L%d" % k.level
+			if bool(k.active):
+				t += " %dMP" % k.mp
+				if float(k.cd) > 0.0:
+					t += " %.0fс" % k.cd
+				elif bool(k.ready):
+					t += " ✓"
+		if bool(k.can_learn):
+			t += " [+]"
+		skill_line.append(t)
+	if skill_line.size() > 0:
+		lines.append("   ".join(skill_line))
+	var points := game.get_skill_points()
+	if points > 0:
+		lines.append("Очки навыка: %d (Shift+1..4 — скилл, H — +10 HP, J — +5 MP)" % points)
 	if game.get_autoplay():
 		lines.append("АВТОБОЙ (A — выключить)")
 	lines.append("Время %d:%02d   Стадо %d   Убито %d" % [

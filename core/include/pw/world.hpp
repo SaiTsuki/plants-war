@@ -23,12 +23,29 @@ enum class BossAi { Normal = 0, HealMove = 1, Heal = 2, BackMove = 3 };
 // Режимы наёмника (Mercenary::SetAI): обычный бой, догонять героя.
 enum class MercAi { Normal = 0, Follow = 1 };
 
-// Баффы (Unit::AddBuff, ATTRIBUTE): повтор продлевает до большего срока и заменяет значение.
-enum class BuffType { Slow = 0xf, Stun = 0x10, Shield = 0x11, Berserk = 0x13, Poison = 0x19 };
+// Баффы (Unit::AddBuff, тип — ATTRIBUTE): повтор продлевает до большего срока и заменяет значение.
+using BuffType = Attr;
 struct Buff {
     BuffType type;
     int value = 0;     // яд — урон за тик, замедление — % (не используется: шаг времени делится пополам)
     float time = 0;    // осталось, с
+    int weapon = 0;    // UNIT_BUFF+0xc: оружие ответного удара (Attr::Weapon)
+};
+
+// Статы, которые пересчитывает Unit::UpdateUnitData (уровень + прибавки + баффы).
+struct Stats {
+    int max_hp = 0, max_mp = 0, power = 0, armor = 0, critical = 0, heal_hp = 0, heal_mp = 0;
+    float speed = 0, delay_ms = 0, range = 0;
+};
+
+// Фазы применения скилла героем (Hero::Update, команда 3 и статусы 6/7/9/8).
+enum class SkillPhase { None, Approach, Prep, Cast, Channel, End };
+
+// Ячейка скилла героя (SKILL_TRAY в PlayManager+0xa0): скилл, уровень 0..3, перезарядка.
+struct SkillSlot {
+    const SkillData* skill = nullptr;
+    int level = 0;
+    float cd = 0, cd_full = 0;  // осталось / полная, с
 };
 
 struct Unit {
@@ -52,6 +69,11 @@ struct Unit {
     float delay = 1, range = 0, speed = 0;
     float option = 0;   // weapon_option (+рост): радиус сплэша, длина пробоя, сек. эффекта, яд, % вампиризма
     int lifesteal = 0;  // Unit+0xb8: % урона, возвращаемый атакующему здоровьем
+    int mp_discount = 0;  // Unit+0xd4: скидка на MP скиллов, %
+    Stats base;         // от уровня (Unit::UpdateUnitData)
+    Stats meta;         // прибавки героя из мета-игры (очки характеристик PlayManager+0xe0)
+    int hp_points = 0, mp_points = 0;  // Unit+0xd0/+0xd2: очки навыка в бою, +10 HP / +5 MP за очко
+    bool buffed = false;  // в прошлый пересчёт были баффы
     int heal_hp = 0, heal_mp = 0;
     int exp_reward = 0;
     bool attackable = false, movable = false;
@@ -81,6 +103,11 @@ struct Unit {
     float boss_damage = 0;  // Boss+0x250: недавний урон, тает на 50 % в секунду
     float stuck_t = 0;      // Boss+0x244: сколько стоим, не дойдя до святилища
     MercAi merc_ai = MercAi::Normal;  // Mercenary+0x23c
+    float counter_t = 0;  // AttackableUnit+0x134: пауза ответного удара (Attr::Weapon), с
+    // Команда скилла героя (Hero+0x23c..+0x244, +0x24c).
+    int skill_slot = -1, skill_target = -1;
+    float skill_x = 0, skill_y = 0, skill_t = 0;
+    SkillPhase skill_phase = SkillPhase::None;
     bool removed = false;
 };
 
@@ -99,6 +126,7 @@ struct Projectile {
     std::vector<int> hit;         // Weapon+0xd4: уже задетые (пробой, прыжки)
     int jumps = 0;                // Weapon+0xa8
     float pierce_x = 0, pierce_y = 0;  // где последний раз проверяли пробой (шаг 8 px)
+    float max_range = 0;          // скилл: дальность (для лучей — Hero::CheckSkillRadius)
     bool alive = true;
 };
 
@@ -111,6 +139,7 @@ struct Beam {
     float x0 = 0, y0 = 0, x1 = 0, y1 = 0;
     float time = 0, duration = 0, tick = 0;
     int damage = 0;
+    float max_dist = 0;  // луч скилла рвётся, если цель дальше дальности скилла (статус 9)
     bool alive = true;
 };
 
@@ -172,6 +201,22 @@ public:
     float hero_respawn() const { return hero_respawn_; }
     int boss_id() const { return boss_; }
     int mercenary_id() const { return merc_; }
+
+    // Скиллы героя (PlayScene::UseSkill, экран прокачки, Hero::Skill).
+    const std::array<SkillSlot, 4>& skill_slots() const { return skills_; }
+    int skill_points() const { return skill_points_; }
+    // +1 уровень скилла за очко: не выше 3 и не раньше уровня героя lvN (PlayScene::UpdateSkillTrayUI).
+    bool can_learn(int slot) const;
+    bool learn_skill(int slot);
+    // Очко навыка в характеристику героя: +10 HP (hp=true) или +5 MP.
+    bool train_hero(bool hp);
+    int skill_mp_cost(int slot) const;  // с учётом скидки mp_discount
+    bool skill_ready(int slot) const;   // активный, изучен, перезаряжен, хватает MP
+    // Нужна цель (иначе скилл бьёт с места героя): оружие не round и не 2d_multi_round.
+    bool skill_needs_target(int slot) const;
+    // Применить: target_unit >= 0 — по юниту, иначе в точку (x, y).
+    bool use_skill(int slot, int target_unit, float x, float y);
+    float boss_skill_cd() const { return boss_skill_t_; }
     float boss_respawn() const { return boss_regen_t_; }
     int boss_kills() const { return boss_kills_; }
     std::string error() const { return error_; }
@@ -188,6 +233,13 @@ private:
 
     void update_unit(Unit& u, float dt);
     void find_target(Unit& u);
+    void recalc_stats(Unit& u);
+    bool update_hero_skill(Unit& u, float dt);
+    void cast_skill(Unit& u);
+    void update_passives();
+    void counter_attack(Unit& t, const Buff& b);
+    void launch_weapon(Unit& u, const WeaponData* w, int target, float tx, float ty, int damage, float option,
+                       float reach, float skill_range);
     bool update_boss_ai(Unit& u, float dt);
     bool update_merc_ai(Unit& u, float dt);
     void update_boss_regen(float dt);
@@ -201,7 +253,7 @@ private:
                        std::vector<int>* hit);
     void weapon_hit(Projectile& p, Unit* owner);
     void add_attributes(const WeaponData* w, float option, const std::vector<int>& hit);
-    void add_buff(Unit& u, BuffType type, int value, float time);
+    Buff* add_buff(Unit& u, BuffType type, int value, float time);
     bool has_buff(const Unit& u, BuffType type) const;
     void update_buffs(Unit& u, float dt);
     void update_beams(float dt);
@@ -221,6 +273,7 @@ private:
     Grid grid_;
     std::vector<Unit> units_;
     std::vector<Projectile> projectiles_;
+    std::vector<Projectile> spawned_;  // созданы за кадр, в projectiles_ — вне обхода
     std::vector<Beam> beams_;
     std::vector<Event> events_;
     std::mt19937 rng_{12345};
@@ -246,6 +299,10 @@ private:
     int boss_ = -1, boss_level_ = 1, boss_exp_ = 0, boss_kills_ = 0;
     float boss_regen_t_ = 0;  // ObjectManager+247724
     int merc_ = -1;           // ObjectManager+0x10
+    const SkillData* boss_skill_ = nullptr;  // Boss+0x248 (boss_skill_list)
+    float boss_skill_t_ = 0;                 // Boss+0x24c: до скилла, с
+    std::array<SkillSlot, 4> skills_{};
+    int skill_points_ = 0;  // PlayManager+0x28
     float hero_respawn_ = 0;
     float holy_pulse_t_ = 0;  // HolyObject+0x138
 };

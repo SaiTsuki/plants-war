@@ -53,6 +53,39 @@ struct WeaponData {
     std::string start_sound, end_sound;
 };
 
+// Атрибут баффа/скилла (ATTRIBUTE в DataManager::DataManager; имена — строки из libGame.so).
+enum class Attr {
+    Hp = 0, Mp = 1, Power = 2, Armor = 3, Damage = 4, Critical = 5, HpSec = 6, MpSec = 7, HpOption = 8,
+    MpOption = 9, Return = 10, Delay = 11, Speed = 12, Range = 13, MpDiscount = 14, Slow = 15, Stun = 16,
+    ArmorPer = 17, Berserker = 18, Berserker2 = 19, Weapon = 20,
+    DelayPer = 21, SpeedPer = 22, CriticalPer = 23, ExpDouble = 24, Poison = 25,
+};
+
+// Тип скилла (SKILL_TYPE): оружие, бафф на героя и союзников рядом, бафф на героя.
+enum class SkillType { Weapon = 1, MultiBuff = 2, Buff = 3 };
+
+// skill_list.xml (DataManager::LoadSkillData). Значение уровня L (1..3): value + grow * (L - 1).
+struct SkillData {
+    int id = 0;
+    std::string name;
+    SkillType type = SkillType::Weapon;  // +0x1c
+    Attr attr = Attr::Damage;            // +0x20
+    bool active = false;                 // +0x24: активный (кнопка) или пассивный
+    bool leaf = false;
+    int cost = 0;
+    int value1 = 0, grow1 = 0;  // урон или сила баффа
+    int value2 = 0, grow2 = 0;  // option оружия или длительность баффа, с
+    int range = 0;              // +0x3c
+    int delay = 0;              // +0x40: перезарядка, с
+    int mp = 0, grow_mp = 0;    // +0x44/+0x48
+    int effect_id = 0, weapon_id = 0;
+    int lv[3] = {0, 0, 0};      // +0x6c..+0x74: уровень героя для 1-го, 2-го, 3-го уровня скилла
+    std::string sound;
+    int v1(int level) const { return value1 + grow1 * (level - 1); }
+    int v2(int level) const { return value2 + grow2 * (level - 1); }
+    int mp_cost(int level) const { return mp + grow_mp * (level - 1); }
+};
+
 struct EffectData {
     int id = 0;
     std::string name, type, target, resource;
@@ -110,6 +143,10 @@ public:
     const TowerData* tower(const std::string& name) const;
     const WeaponData* weapon(int id) const;
     const EffectData* effect(int id) const;
+    const SkillData* skill(int id) const;
+    std::vector<int> hero_skills(int hero_unit_id) const;  // hero_skill_list: 4 ячейки
+    int boss_skill(int unit_id) const;                     // boss_skill_list, 0 — нет
+    const std::map<int, SkillData>& skills() const { return skills_; }
     const ObjectInfo* object(const std::string& name) const;
     std::string text(const std::string& id, const std::string& lang = "eng") const;
 
@@ -125,6 +162,9 @@ private:
     std::map<std::string, TowerData> towers_;
     std::map<int, WeaponData> weapons_;
     std::map<int, EffectData> effects_;
+    std::map<int, SkillData> skills_;
+    std::map<int, std::vector<int>> hero_skills_;
+    std::map<int, int> boss_skills_;
     std::map<std::string, ObjectInfo> objects_;
     std::map<std::string, std::map<std::string, std::string>> strings_;
 };

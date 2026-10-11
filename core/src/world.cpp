@@ -35,6 +35,17 @@ constexpr float kBossBackNear = 100.f;  // ... при отступлении
 constexpr float kBossDamageFade = 0.5f; // Boss::Update: урон -= урон * 0.0005 * мс
 // AttackableUnit::ReturnExpToBoss: опыт боссу x1 / x1.2 / x1.5 по сложности, в бесконечном режиме x1.5.
 constexpr float kBossExpMul[3] = {1.f, 1.2f, 1.5f};
+constexpr float kBossSkillFirst = 60.f;  // Boss::InitSkill: 60000 мс до первого скилла
+constexpr float kBossSkillDelay = 20.f;  // Boss::Attack: потом раз в 20000 мс
+// Скиллы героя (Hero::*, PlayScene::*, AttackableUnit::UndergoAttack).
+constexpr float kSkillPrep = 0.15f;      // Hero::SetStatus(6): 150 мс подготовки
+constexpr int kSkillMaxLevel = 3;        // PlayScene::UpdateSkillTrayUI: уровень > 2 — полоса заполнена
+constexpr int kSkillPointsStart = 1;     // PlayScene::InitStage: PlayManager+0x28 = 1
+constexpr float kPassiveTime = 1.f;      // PassiveSkill::AddBuff: бафф на 1000 мс, обновляется каждый кадр
+constexpr float kCounterPause = 0.5f;    // UndergoAttack: ответный удар не чаще раза в 500 мс
+constexpr float kMultiRoundHit = 8.f;    // Weapon::Update case 9: GetTarget в радиусе 8
+// Ответный удар (Attr::Weapon): 6 снарядов из героя в точки на окружности 100 px через 60°.
+constexpr float kCounterRing[6][2] = {{100, 0}, {50, 86.6025f}, {-50, 86.6025f}, {-100, 0}, {-50, -86.6025f}, {50, -86.6025f}};
 constexpr float kStuckTime = 1.f;       // AIHealMove/AIBackMove/AIFlow: 1000 мс без пути
 // Наёмник (Mercenary::*).
 constexpr float kMercNear = 65.f;       // AINormal без цели / AIFlow: держится в 65 px от героя
@@ -97,34 +108,87 @@ void World::setup_from_unit_data(Unit& u, const UnitData& d, int level) {
     u.unit_id = d.id;
     u.level = level;
     int old_max = u.max_hp;
-    u.max_hp = d.hp + l * d.grow_hp;
-    u.max_mp = d.mp + l * d.grow_mp;
-    u.speed = float(d.speed + l * d.grow_speed);
-    u.power = d.power + l * d.grow_power;
-    u.armor = d.armor + l * d.grow_armor;
-    u.critical = d.critical + l * d.grow_critical;
-    u.delay = std::max(150, d.delay + l * d.grow_delay) / 1000.f;
-    u.range = float(d.range + l * d.grow_range);
-    u.heal_hp = d.heal_hp + l * d.grow_heal_hp;
-    u.heal_mp = d.heal_mp + l * d.grow_heal_mp;
+    Stats& b = u.base;
+    b.max_hp = d.hp + l * d.grow_hp;
+    b.max_mp = d.mp + l * d.grow_mp;
+    b.speed = float(d.speed + l * d.grow_speed);
+    b.power = d.power + l * d.grow_power;
+    b.armor = d.armor + l * d.grow_armor;
+    b.critical = d.critical + l * d.grow_critical;
+    b.delay_ms = float(d.delay + l * d.grow_delay);
+    b.range = float(d.range + l * d.grow_range);
+    b.heal_hp = d.heal_hp + l * d.grow_heal_hp;
+    b.heal_mp = d.heal_mp + l * d.grow_heal_mp;
     if (u.kind == Kind::Hero) {
         // Unit::UpdateUnitData (тип 3): очки характеристик героя из PlayManager+0xe0.
         auto& p = setup_.hero_stats;
-        u.power += int(p[0] * 1.4f);
-        u.armor += int(p[1] * 1.2f);
-        u.speed += float(int(p[2] * 3.f));
-        u.max_hp += p[3] * 10;
-        u.max_mp += int(p[4] * 5.4f);
+        u.meta.power = int(p[0] * 1.4f);
+        u.meta.armor = int(p[1] * 1.2f);
+        u.meta.speed = float(int(p[2] * 3.f));
+        u.meta.max_hp = p[3] * 10;
+        u.meta.max_mp = int(p[4] * 5.4f);
     }
-    u.hp = old_max > 0 ? std::max(1, u.hp * u.max_hp / old_max) : u.max_hp;
-    u.mp = std::min(u.mp ? u.mp : u.max_mp, u.max_mp);
     u.option = float(d.weapon_option + l * d.weapon_grow_option);
     u.weapon = data_.weapon(d.weapon_id);
-    // Unit::UpdateUnitData: у оружия с атрибутом return option идёт в вампиризм (+0xb8).
-    u.lifesteal = u.weapon && u.weapon->attr == Attribute::Return ? int(u.option) : 0;
+    recalc_stats(u);
+    u.hp = old_max > 0 ? std::max(1, u.hp * u.max_hp / old_max) : u.max_hp;
+    u.mp = std::min(u.mp ? u.mp : u.max_mp, u.max_mp);
     u.exp_reward = d.exp;
     u.attackable = true;
     u.movable = true;
+}
+
+void World::recalc_stats(Unit& u) {
+    // Unit::UpdateUnitData: уровень + прибавки героя + баффы. Проценты — от значения уровня.
+    const Stats& b = u.base;
+    const Stats& m = u.meta;
+    int power = 0, armor = 0, critical = 0, heal_hp = 0, heal_mp = 0, lifesteal = 0, discount = 0;
+    float delay = 0, speed = 0, range = 0;
+    for (auto& f : u.buffs) {
+        int v = f.value;
+        switch (f.type) {
+        case Attr::Power: power += b.power * v / 100; break;
+        case Attr::Armor: armor += b.armor * v / 100; break;
+        case Attr::Critical: critical += v; break;
+        case Attr::HpSec: heal_hp += v; break;
+        case Attr::MpSec: heal_mp += v; break;
+        case Attr::Return: lifesteal += v; break;
+        case Attr::Delay: delay += float(v); break;
+        case Attr::Speed: speed += float(v); break;
+        case Attr::Range: range += float(v); break;
+        case Attr::MpDiscount: discount += v; break;
+        case Attr::DelayPer: delay += float(int(b.delay_ms) * v / 100); break;
+        case Attr::SpeedPer: speed += b.speed * 0.01f * float(v); break;
+        case Attr::CriticalPer: critical += b.critical * v / 100; break;
+        default: break;
+        }
+    }
+    u.max_hp = b.max_hp + m.max_hp + u.hp_points * 10;
+    u.max_mp = b.max_mp + m.max_mp + u.mp_points * 5;
+    u.power = b.power + m.power + power;
+    u.armor = b.armor + m.armor + armor;
+    u.critical = b.critical + critical;
+    u.heal_hp = b.heal_hp + heal_hp;
+    u.heal_mp = b.heal_mp + heal_mp;
+    u.speed = b.speed + m.speed + speed;
+    float delay_ms = b.delay_ms + delay;
+    // Дальность от баффа — только у стреляющих (оружие не body).
+    u.range = b.range + (u.weapon && u.weapon->delivery != Delivery::Body ? range : 0.f);
+    // У оружия с атрибутом return option идёт в вампиризм (+0xb8).
+    u.lifesteal = lifesteal + (u.weapon && u.weapon->attr == Attribute::Return ? int(u.option) : 0);
+    u.mp_discount = discount;
+    // Берсерк (0x12): атака x2, броня /2; берсерк-мастер (0x13) ещё и задержка атаки /2.
+    if (has_buff(u, Attr::Berserker)) {
+        u.power *= 2;
+        u.armor /= 2;
+    } else if (has_buff(u, Attr::Berserker2)) {
+        u.power *= 2;
+        delay_ms /= 2;
+        u.armor /= 2;
+    }
+    u.delay = std::max(150.f, delay_ms) / 1000.f;  // нижняя граница 150 мс — как было в M0
+    u.hp = std::min(u.hp, u.max_hp);
+    u.mp = std::min(u.mp, u.max_mp);
 }
 
 void World::setup_from_tower(Unit& u, const TowerData& t) {
@@ -144,6 +208,7 @@ bool World::start(const StageSetup& setup) {
     setup_ = setup;
     units_.clear();
     projectiles_.clear();
+    spawned_.clear();
     beams_.clear();
     events_.clear();
     next_id_ = next_proj_ = next_beam_ = 1;
@@ -156,6 +221,19 @@ bool World::start(const StageSetup& setup) {
     boss_ = merc_ = -1;
     boss_exp_ = boss_kills_ = 0;
     boss_regen_t_ = kBossFirst;
+    boss_skill_ = nullptr;
+    boss_skill_t_ = kBossSkillFirst;
+    // PlayScene::InitStage: уровни скиллов сброшены, одно очко навыка.
+    skills_ = {};
+    skill_points_ = kSkillPointsStart;
+    {
+        auto ids = data_.hero_skills(setup.hero_unit_id);
+        for (size_t i = 0; i < ids.size() && i < skills_.size(); ++i) {
+            skills_[i].skill = data_.skill(ids[i]);
+            // PlayScene::InitStage: полная перезарядка = delay * 1000 мс, остаток 0.
+            if (skills_[i].skill) skills_[i].cd_full = float(skills_[i].skill->delay);
+        }
+    }
     wave_level_ = 0;
     waves_to_big_ = kWavesPerStampede;
     regen_timer_ = kRegenPeriod - kFirstWave;
@@ -313,6 +391,8 @@ int World::regen_boss() {
     auto [x, y] = create_pos(*holy);
     Unit* b = spawn_mobile(Kind::Boss, Side::Enemy, *d, boss_level_, x, y);
     b->dir = holy->dir;
+    // Boss::InitSkill — только при первом создании объекта босса; таймер скилла переживает возрождения.
+    if (!boss_skill_) boss_skill_ = data_.skill(data_.boss_skill(d->id));
     boss_ = b->id;
     boss_regen_t_ = boss_level_ * kBossRegenPerLevel + kBossRegenBase;
     push(Event::Respawn, b->id, 0, x, y);
@@ -401,6 +481,7 @@ void World::spawn_queued(float dt) {
 void World::order_move(float x, float y) {
     Unit* h = get(hero_);
     if (!h || h->state == State::Dead) return;
+    if (h->skill_phase == SkillPhase::Approach) h->skill_slot = -1, h->skill_phase = SkillPhase::None;
     h->has_order = true;
     h->forced_target = false;
     h->target = -1;
@@ -413,6 +494,7 @@ void World::order_attack(int unit_id) {
     Unit* h = get(hero_);
     Unit* t = get(unit_id);
     if (!h || !t || h->state == State::Dead || !is_enemy_of(h->side, t->side) || t->state == State::Dead) return;
+    if (h->skill_phase == SkillPhase::Approach) h->skill_slot = -1, h->skill_phase = SkillPhase::None;
     h->has_order = false;
     h->forced_target = true;
     h->target = unit_id;
@@ -427,7 +509,9 @@ int World::hero_exp_next() const {
 
 bool World::in_reach(const Unit& u, const Unit& t) const {
     // AttackableUnit::CheckAttackRadius: дистанция <= (размер цели + свой размер)/2 + дальность.
-    float reach = (u.size + t.size) * 0.5f + u.range;
+    // Boss::CheckAttackRadius: со скиллом наготове — дальность скилла.
+    float range = u.kind == Kind::Boss && boss_skill_ && boss_skill_t_ <= 0 ? float(boss_skill_->range) : u.range;
+    float reach = (u.size + t.size) * 0.5f + range;
     return dist(u.x, u.y, t.x, t.y) <= reach;
 }
 
@@ -500,10 +584,20 @@ void World::fire(Unit& u) {
     // AttackableUnit::Attack: body бьёт сразу, остальное создаёт Weapon.
     Unit* t = get(u.target);
     if (!t || t->state == State::Dead) return;
+    if (u.kind == Kind::Boss && boss_skill_ && boss_skill_t_ <= 0) {
+        // Boss::Attack: раз в 20 с вместо удара — оружие скилла (boss_skill_list). Уровень скилла в оригинале
+        // перевёрнут: уровень босса <= lv3 — третий, иначе (lv2 >= уровня ? второй : первый), т.е. почти всегда первый.
+        const SkillData* k = boss_skill_;
+        int idx = u.level <= k->lv[2] ? 2 : (k->lv[1] >= u.level ? 1 : 0);
+        boss_skill_t_ = kBossSkillDelay;
+        launch_weapon(u, data_.weapon(k->weapon_id), t->id, t->x, t->y, k->value1 + idx * k->grow1,
+                      float(k->value2 + idx * k->grow2), u.size * 0.5f + float(k->range), 0.f);
+        return;
+    }
     const WeaponData* w = u.weapon;
-    if (w && !w->start_sound.empty()) push(Event::Sound, u.id, 0, u.x, u.y, w->start_sound);
-    push(Event::Shot, u.id, t->id, u.x, u.y);
     if (!w || w->delivery == Delivery::Body) {
+        if (w && !w->start_sound.empty()) push(Event::Sound, u.id, 0, u.x, u.y, w->start_sound);
+        push(Event::Shot, u.id, t->id, u.x, u.y);
         if (w && w->attack == AttackType::Splash) {
             // Вокруг себя, радиус option; урон без атакующего — без крита и вампиризма.
             damage_radius(u.side, u.x, u.y, u.option, u.power, w, nullptr);
@@ -513,8 +607,21 @@ void World::fire(Unit& u) {
         if (w && !w->end_sound.empty()) push(Event::Sound, t->id, 0, t->x, t->y, w->end_sound);
         return;
     }
-    float reach = u.size * 0.5f + u.range;  // Weapon+0xb0
+    launch_weapon(u, w, t->id, t->x, t->y, u.power, u.option, u.size * 0.5f + u.range, 0.f);
+}
+
+void World::launch_weapon(Unit& u, const WeaponData* w, int target, float tx, float ty, int damage, float option,
+                          float reach, float skill_range) {
+    // Weapon::InitWeapon + SetTarget/SetTargetPos + SetStatus(0). damage — Weapon+0x9c, option — +0x98,
+    // reach — +0xb0 (полразмера стрелка + дальность). target < 0 — в точку (tx, ty).
+    if (!w) return;
+    Unit* t = get(target);
+    if (t && t->state == State::Dead) t = nullptr;
+    if (!w->start_sound.empty()) push(Event::Sound, u.id, 0, u.x, u.y, w->start_sound);
+    push(Event::Shot, u.id, t ? t->id : -1, u.x, u.y);
+    if (t) tx = t->x, ty = t->y;
     if (w->delivery == Delivery::Line) {
+        if (!t) return;
         Beam b;
         b.id = next_beam_++;
         b.owner = u.id;
@@ -522,9 +629,10 @@ void World::fire(Unit& u) {
         b.side = u.side;
         b.weapon = w;
         b.x0 = u.x, b.y0 = u.y, b.x1 = t->x, b.y1 = t->y;
-        b.duration = u.option * 0.1f;  // Weapon::SetStatus: option * 100 мс
-        b.tick = 0.1f;                 // +0xa8 = -100: первый удар сразу
-        b.damage = u.power;
+        b.duration = option * 0.1f;  // Weapon::SetStatus: option * 100 мс
+        b.tick = 0.1f;               // +0xa8 = -100: первый удар сразу
+        b.damage = damage;
+        b.max_dist = skill_range;
         beams_.push_back(b);
         u.beam = b.id;
         return;
@@ -532,26 +640,31 @@ void World::fire(Unit& u) {
     Projectile p;
     p.id = next_proj_++;
     p.owner = u.id;
-    p.target = t->id;
+    p.target = t ? t->id : -1;
     p.side = u.side;
     p.weapon = w;
     p.sx = p.x = u.x;
     p.sy = p.y = u.y;
     p.sz = p.z = u.kind == Kind::Tower ? 40.f : kUnitHeight;
-    p.tx = t->x, p.ty = t->y, p.tz = kUnitHeight;
+    p.tx = tx, p.ty = ty, p.tz = kUnitHeight;
     p.speed = float(std::max(1, w->speed));
-    p.damage = u.power;
-    p.option = u.option;
+    p.damage = damage;
+    p.option = option;
     p.reach = reach;
-    if (w->delivery == Delivery::Effect) {
-        // Эффект в точке цели: урон сразу (Weapon::SetStatus, case 6).
+    p.max_range = skill_range;
+    if (w->delivery == Delivery::Effect || w->delivery == Delivery::BulletEffect) {
+        // Эффект в точке цели (case 6) и 2d_bullet_effect (case 8): урон сразу при создании.
         p.x = p.tx, p.y = p.ty;
         weapon_hit(p, &u);
         return;
     }
+    if (w->delivery == Delivery::MultiRound) {
+        // 2d_multi_round (case 9): летит в точку, бьёт первого врага в 8 px.
+        p.target = -1;
+    }
     if (w->delivery == Delivery::Drop) {
         // Свободный параметр: падает на цель сверху (точное смещение старта в SetStatus не разобрано).
-        p.sx = p.x = t->x - 40.f, p.sy = p.y = t->y - 40.f, p.sz = p.z = 240.f;
+        p.sx = p.x = tx - 40.f, p.sy = p.y = ty - 40.f, p.sz = p.z = 240.f;
     }
     if (w->attack == AttackType::Piercing) {
         // Weapon::SetStatus: конец пути = старт + (цель - старт) * (option / длина + 1) — на option дальше цели.
@@ -562,7 +675,8 @@ void World::fire(Unit& u) {
         p.target = -1;
         p.pierce_x = p.x, p.pierce_y = p.y;
     }
-    projectiles_.push_back(p);
+    // В очередь: снаряд может родиться посреди обхода projectiles_ (ответный удар при попадании).
+    spawned_.push_back(p);
 }
 
 void World::undergo(Unit* attacker, Unit& t, int damage, const std::string& effect) {
@@ -571,7 +685,13 @@ void World::undergo(Unit* attacker, Unit& t, int damage, const std::string& effe
     int dmg = damage - t.armor;
     // Boss::UndergoAttack: недавний урон (без учёта щита) — повод отступить.
     if (t.kind == Kind::Boss) t.boss_damage += float(std::max(1, dmg));
-    if (has_buff(t, BuffType::Shield)) dmg /= 2;
+    if (has_buff(t, Attr::ArmorPer)) dmg /= 2;  // щит (скилл Shield): урон вдвое меньше
+    for (auto& b : t.buffs)
+        if (b.type == Attr::Weapon && t.counter_t <= 0) {
+            Buff copy = b;
+            counter_attack(t, copy);
+            break;
+        }
     dmg = std::max(1, dmg);
     t.hp -= dmg;
     push(Event::Hit, t.id, dmg, t.x, t.y, effect.empty() ? std::string("hit") : effect);
@@ -662,14 +782,24 @@ void World::add_attributes(const WeaponData* w, float option, const std::vector<
     }
 }
 
-void World::add_buff(Unit& u, BuffType type, int value, float time) {
+Buff* World::add_buff(Unit& u, BuffType type, int value, float time) {
     for (auto& b : u.buffs)
         if (b.type == type) {
             b.time = std::max(b.time, time);
             b.value = value;
-            return;
+            return &b;
         }
     u.buffs.push_back({type, value, time});
+    return &u.buffs.back();
+}
+
+void World::counter_attack(Unit& t, const Buff& b) {
+    // AttackableUnit::UndergoAttack, бафф 0x14 (Anger Overload): при любом уроне — 6 снарядов оружия баффа
+    // (2d_multi_round) из себя по кругу, урон = значение баффа; потом пауза 500 мс.
+    const WeaponData* w = data_.weapon(b.weapon);
+    t.counter_t = kCounterPause;
+    if (!w) return;
+    for (auto& o : kCounterRing) launch_weapon(t, w, -1, t.x + o[0], t.y + o[1], b.value, 0.f, 0.f, 0.f);
 }
 
 bool World::has_buff(const Unit& u, BuffType type) const {
@@ -701,6 +831,8 @@ void World::kill(Unit& u, Unit* killer) {
     u.dead_t = 0;
     u.target = -1;
     u.path.clear();
+    u.skill_slot = -1;
+    u.skill_phase = SkillPhase::None;
     push(Event::Death, u.id, 0, u.x, u.y);
     if (u.kind == Kind::Tower || u.kind == Kind::Holy) grid_.block_tiles(int(u.x / map_.tile_w - u.tiles_w * 0.5f),
                                                                          int(u.y / map_.tile_h - u.tiles_h * 0.5f),
@@ -733,6 +865,7 @@ void World::kill(Unit& u, Unit* killer) {
             while (hero_exp_ >= hero_exp_next()) {
                 hero_exp_ -= hero_exp_next();
                 if (auto* d = data_.unit(h->unit_id)) setup_from_unit_data(*h, *d, h->level + 1);
+                ++skill_points_;  // AttackableUnit::AddExp: герою +1 очко навыка за уровень (PlayManager+0x28)
                 h->hp = h->max_hp;
                 h->mp = h->max_mp;
                 push(Event::LevelUp, h->id, h->level, h->x, h->y, "levelup");
@@ -780,6 +913,12 @@ void World::update_unit(Unit& u, float dt) {
         // MoveableUnit::PreUpdate: оглушённый стоит, замедленный живёт вдвое медленнее.
         update_buffs(u, dt);
         if (u.state == State::Dead) return;
+        // Unit::UpdateUnitData: герой — каждый кадр (ObjectManager::Update), остальные — пока на них баффы.
+        if (u.kind == Kind::Hero || !u.buffs.empty() || u.buffed) {
+            recalc_stats(u);
+            u.buffed = !u.buffs.empty();
+        }
+        if (u.counter_t > 0) u.counter_t -= dt;
         if (has_buff(u, BuffType::Stun)) return;
         if (has_buff(u, BuffType::Slow)) dt *= 0.5f;
     }
@@ -800,7 +939,7 @@ void World::update_unit(Unit& u, float dt) {
     if (u.scan_t <= 0) {
         u.scan_t += kScanPeriod;
         // Сканируют все, кроме героя с приказом, босса на пути к святилищу и наёмника, догоняющего героя.
-        bool walking = (u.kind == Kind::Hero && u.has_order) ||
+        bool walking = (u.kind == Kind::Hero && (u.has_order || u.skill_slot >= 0)) ||
                        (u.kind == Kind::Boss && (u.boss_ai == BossAi::HealMove || u.boss_ai == BossAi::BackMove)) ||
                        (u.kind == Kind::Mercenary && u.merc_ai == MercAi::Follow);
         if (!walking) find_target(u);
@@ -810,6 +949,8 @@ void World::update_unit(Unit& u, float dt) {
         u.target = -1;
         t = nullptr;
     }
+
+    if (u.kind == Kind::Hero && u.skill_slot >= 0 && update_hero_skill(u, dt)) return;
 
     if (u.state == State::Attack) {
         // Удар наносится по окончании анимации атаки (AttackableUnit::AttackReady).
@@ -850,6 +991,9 @@ void World::update_unit(Unit& u, float dt) {
             if (u.attack_cd <= 0) {
                 u.state = State::Attack;
                 u.state_time = 0;
+                // Boss::SetStatus(ATTACK): со скиллом наготове — эффект "skill".
+                if (u.kind == Kind::Boss && boss_skill_ && boss_skill_t_ <= 0)
+                    push(Event::Effect, u.id, 0, u.x, u.y, "skill");
             } else if (u.state != State::Idle) {
                 u.state = State::Idle;
                 u.state_time = 0;
@@ -963,7 +1107,195 @@ bool World::update_merc_ai(Unit& u, float dt) {
     return true;
 }
 
+bool World::can_learn(int slot) const {
+    // PlayScene::UpdateSkillTrayUI: кнопка "add" — есть очко, уровень < 3, уровень героя >= lv[уровень].
+    const Unit* h = unit(hero_);
+    if (slot < 0 || slot >= int(skills_.size()) || !h || skill_points_ < 1) return false;
+    const SkillSlot& k = skills_[slot];
+    return k.skill && k.level < kSkillMaxLevel && h->level >= k.skill->lv[k.level];
+}
+
+bool World::learn_skill(int slot) {
+    if (!can_learn(slot)) return false;
+    ++skills_[slot].level;
+    --skill_points_;
+    return true;
+}
+
+bool World::train_hero(bool hp) {
+    // Экран прокачки: очко в героя — Unit+0xd0 (+10 HP) или +0xd2 (+5 MP), затем UpdateUnitData.
+    Unit* h = get(hero_);
+    if (!h || skill_points_ < 1) return false;
+    (hp ? h->hp_points : h->mp_points) += 1;
+    --skill_points_;
+    recalc_stats(*h);
+    return true;
+}
+
+int World::skill_mp_cost(int slot) const {
+    // PlayScene::UseSkill / Hero::Skill: (mp + grow_mp * (L - 1)) * (100 - скидка) / 100.
+    const Unit* h = unit(hero_);
+    if (slot < 0 || slot >= int(skills_.size()) || !skills_[slot].skill) return 0;
+    const SkillSlot& k = skills_[slot];
+    return int(float(100 - (h ? h->mp_discount : 0)) * 0.01f * float(k.skill->mp_cost(std::max(1, k.level))));
+}
+
+bool World::skill_ready(int slot) const {
+    const Unit* h = unit(hero_);
+    if (slot < 0 || slot >= int(skills_.size()) || !h || h->state == State::Dead) return false;
+    const SkillSlot& k = skills_[slot];
+    return k.skill && k.skill->active && k.level > 0 && k.cd <= 0 && skill_mp_cost(slot) <= h->mp;
+}
+
+bool World::skill_needs_target(int slot) const {
+    // PlayScene::UseSkill: бафф, оружие round и 2d_multi_round применяются сразу, остальное — выбор цели (режим 5).
+    if (slot < 0 || slot >= int(skills_.size()) || !skills_[slot].skill) return false;
+    const SkillData* k = skills_[slot].skill;
+    if (k->type == SkillType::Buff) return false;
+    const WeaponData* w = data_.weapon(k->weapon_id);
+    return w && w->attack != AttackType::Round && w->delivery != Delivery::MultiRound;
+}
+
+bool World::use_skill(int slot, int target_unit, float x, float y) {
+    // Hero::UseSkill: команда 3 — подойти на дальность скилла, подготовка 150 мс, удар по концу анимации attack.
+    Unit* h = get(hero_);
+    if (!skill_ready(slot) || h->skill_slot >= 0) return false;
+    if (skill_needs_target(slot)) {
+        Unit* t = get(target_unit);
+        if (t && (t->state == State::Dead || !is_enemy_of(h->side, t->side))) return false;
+        h->skill_target = t ? t->id : -1;
+        h->skill_x = t ? t->x : x;
+        h->skill_y = t ? t->y : y;
+    } else {
+        h->skill_target = -1;  // с места героя
+        h->skill_x = h->x;
+        h->skill_y = h->y;
+    }
+    h->skill_slot = slot;
+    h->skill_phase = SkillPhase::Approach;
+    h->skill_t = 0;
+    h->has_order = false;
+    h->forced_target = false;
+    return true;
+}
+
+bool World::update_hero_skill(Unit& u, float dt) {
+    // Hero::Update: команда 3 и статусы 6 (подготовка), 7 (attack -> Hero::Skill), 9 (луч), 8 (end).
+    // false — дать доиграть обычной атаке, команда ждёт.
+    const SkillSlot& slot = skills_[u.skill_slot];
+    const SkillData* k = slot.skill;
+    auto finish = [&] {
+        u.skill_slot = -1;
+        u.skill_phase = SkillPhase::None;
+        u.state = State::Idle;
+        u.state_time = 0;
+        u.scan_t = 0;
+    };
+    Unit* t = get(u.skill_target);
+    if (t && t->state != State::Dead) u.skill_x = t->x, u.skill_y = t->y;
+    switch (u.skill_phase) {
+    case SkillPhase::Approach: {
+        if (u.state == State::Attack) return false;
+        if (u.skill_target >= 0 && (!t || t->state == State::Dead)) {  // цель погибла, пока шли
+            finish();
+            return true;
+        }
+        // Hero::CheckSkillRadius: до цели не дальше дальности скилла (без размеров).
+        if (skill_needs_target(u.skill_slot) && dist(u.x, u.y, u.skill_x, u.skill_y) > float(k->range)) {
+            move_towards(u, u.skill_x, u.skill_y, dt);
+            return true;
+        }
+        u.skill_phase = SkillPhase::Prep;
+        u.skill_t = kSkillPrep;
+        u.state = State::Idle;
+        u.state_time = 0;
+        push(Event::Sound, u.id, 0, u.x, u.y, "effect_skillready");
+        push(Event::Effect, u.id, 0, u.x, u.y, "skill");
+        return true;
+    }
+    case SkillPhase::Prep:
+        if (dist(u.x, u.y, u.skill_x, u.skill_y) > 0.5f) u.dir = std::atan2(u.skill_y - u.y, u.skill_x - u.x);
+        if ((u.skill_t -= dt) <= 0) {
+            u.skill_phase = SkillPhase::Cast;
+            u.state = State::Attack;
+            u.state_time = 0;
+        }
+        return true;
+    case SkillPhase::Cast:
+        if (dist(u.x, u.y, u.skill_x, u.skill_y) > 0.5f) u.dir = std::atan2(u.skill_y - u.y, u.skill_x - u.x);
+        if (u.state_time < u.attack_len) return true;
+        cast_skill(u);
+        if (u.beam >= 0) {
+            u.skill_phase = SkillPhase::Channel;
+        } else {
+            u.skill_phase = SkillPhase::End;
+            u.skill_t = u.end_len;
+            u.state = State::Idle;
+        }
+        return true;
+    case SkillPhase::Channel:  // статус 9: стоит в атаке, пока жив луч
+        if (t) u.dir = std::atan2(t->y - u.y, t->x - u.x);
+        if (u.beam < 0) {
+            u.skill_phase = SkillPhase::End;
+            u.skill_t = u.end_len;
+            u.state = State::Idle;
+        }
+        return true;
+    case SkillPhase::End:  // статус 8: анимация end
+        if ((u.skill_t -= dt) <= 0) finish();
+        return true;
+    case SkillPhase::None:
+        break;
+    }
+    finish();
+    return true;
+}
+
+void World::cast_skill(Unit& u) {
+    // Hero::Skill: списать MP, начать перезарядку; бафф на себя или оружие скилла.
+    SkillSlot& slot = skills_[u.skill_slot];
+    const SkillData* k = slot.skill;
+    int L = std::max(1, slot.level);
+    u.mp = std::min(u.max_mp, u.mp - skill_mp_cost(u.skill_slot));
+    slot.cd = slot.cd_full;
+    if (k->type == SkillType::Buff) {
+        if (!k->sound.empty()) push(Event::Sound, u.id, 0, u.x, u.y, k->sound);
+        // Unit::AddBuff(атрибут, value_1, value_2 секунд, эффект); у Attr::Weapon — ещё и оружие ответа.
+        Buff* b = add_buff(u, k->attr, k->v1(L), float(k->v2(L)));
+        b->weapon = k->attr == Attr::Weapon ? k->weapon_id : 0;
+        if (k->effect_id > 0)
+            if (auto* e = data_.effect(k->effect_id)) push(Event::Effect, u.id, 0, u.x, u.y, e->name);
+        recalc_stats(u);
+        return;
+    }
+    // Урон = value_1, option = value_2, досягаемость = полразмера + дальность скилла.
+    launch_weapon(u, data_.weapon(k->weapon_id), u.skill_target, u.skill_x, u.skill_y, k->v1(L), float(k->v2(L)),
+                  u.size * 0.5f + float(k->range), float(k->range));
+}
+
+void World::update_passives() {
+    // Hero::UpdatePassiveSkill / PassiveSkill::Update: изученные пассивки каждый кадр дают бафф на 1 с —
+    // multi_buff герою и растениям в радиусе скилла от героя, buff — только герою.
+    Unit* h = get(hero_);
+    if (!h || h->state == State::Dead) return;
+    for (auto& slot : skills_) {
+        const SkillData* k = slot.skill;
+        if (!k || k->active || slot.level < 1) continue;
+        int v = k->v1(slot.level);
+        if (k->type == SkillType::MultiBuff)
+            for (auto& n : units_)
+                if (!n.removed && n.kind == Kind::Npc && n.state != State::Dead && near(n, h->x, h->y, float(k->range)))
+                    add_buff(n, k->attr, v, kPassiveTime);
+        add_buff(*h, k->attr, v, kPassiveTime);
+    }
+}
+
 void World::update_projectiles(float dt) {
+    auto flush = [this] {
+        for (auto& p : spawned_) projectiles_.push_back(p);
+        spawned_.clear();
+    };
+    flush();
     for (size_t i = 0; i < projectiles_.size(); ++i) {
         Projectile& p = projectiles_[i];
         if (!p.alive) continue;
@@ -977,6 +1309,23 @@ void World::update_projectiles(float dt) {
         else {
             p.x += (p.tx - p.x) / d * step;
             p.y += (p.ty - p.y) / d * step;
+        }
+        if (p.weapon && p.weapon->delivery == Delivery::MultiRound) {
+            // Weapon::Update case 9: первый враг в 8 px получает удар, снаряд гаснет; долетел до точки — гаснет.
+            Unit* hit = nullptr;
+            for (auto& t : units_)
+                if (!t.removed && t.state != State::Dead && t.max_hp > 0 && is_enemy_of(p.side, t.side) &&
+                    near(t, p.x, p.y, kMultiRoundHit))
+                    hit = &t;
+            if (hit) {
+                p.target = hit->id;
+                Unit* owner = get(p.owner);
+                weapon_hit(p, owner);
+                projectiles_[i].alive = false;
+                continue;
+            }
+            if (arrived) projectiles_[i].alive = false;
+            continue;
         }
         // Пробой: по пути каждые 8 px урон в радиусе 8 (Weapon::Update, case 1/5).
         if (p.weapon && p.weapon->attack == AttackType::Piercing)
@@ -1004,7 +1353,7 @@ void World::update_projectiles(float dt) {
                     std::find(p.hit.begin(), p.hit.end(), t.id) == p.hit.end() && dist(p.x, p.y, t.x, t.y) < best)
                     best = dist(p.x, p.y, t.x, t.y), next = t.id;
             if (next >= 0) {
-                Projectile& q = projectiles_[i];  // weapon_hit мог добавить события, но не снаряды
+                Projectile& q = projectiles_[i];
                 q.target = next;
                 q.sx = q.x, q.sy = q.y, q.sz = q.z;
                 continue;
@@ -1014,6 +1363,7 @@ void World::update_projectiles(float dt) {
     }
     projectiles_.erase(std::remove_if(projectiles_.begin(), projectiles_.end(), [](auto& p) { return !p.alive; }),
                        projectiles_.end());
+    flush();
 }
 
 void World::update_beams(float dt) {
@@ -1021,7 +1371,9 @@ void World::update_beams(float dt) {
     for (auto& b : beams_) {
         Unit* o = get(b.owner);
         Unit* t = get(b.target);
-        if (!o || !t || o->state == State::Dead || t->state == State::Dead || b.time >= b.duration) {
+        // Луч скилла рвётся, если цель ушла дальше дальности скилла (Hero::Update, статус 9).
+        bool gone = b.max_dist > 0 && o && t && dist(o->x, o->y, t->x, t->y) > b.max_dist;
+        if (!o || !t || o->state == State::Dead || t->state == State::Dead || b.time >= b.duration || gone) {
             b.alive = false;
             if (o && o->beam == b.id) o->beam = -1;
             continue;
@@ -1089,6 +1441,10 @@ void World::step(float dt) {
     time_ += dt;
     spawn_queued(dt);
     update_boss_regen(dt);
+    for (auto& k : skills_)
+        if (k.cd > 0) k.cd = std::max(0.f, k.cd - dt);  // PlayScene::UpdateSkill
+    if (Unit* b = get(boss_); b && b->state != State::Dead && boss_skill_t_ > 0) boss_skill_t_ -= dt;  // Boss::Update
+    update_passives();
     for (size_t i = 0; i < units_.size(); ++i)
         if (!units_[i].removed) update_unit(units_[i], dt);
     update_projectiles(dt);

@@ -30,6 +30,13 @@ public:
     void order_move(const Vector2& pos);
     void order_attack(int unit_id);
 
+    // Скиллы героя: 4 ячейки, очки навыка, прокачка, применение (по юниту или в точку).
+    Array get_skills() const;
+    int get_skill_points() const;
+    bool learn_skill(int slot);
+    bool train_hero(bool hp);
+    bool use_skill(int slot, int target_unit, const Vector2& pos);
+
     Array get_units() const;
     Array get_projectiles() const;
     Array get_beams() const;

@@ -224,6 +224,43 @@ Array PWGame::get_heroes() const {
     return out;
 }
 
+Array PWGame::get_skills() const {
+    Array out;
+    if (!world_) return out;
+    const pw::Unit* h = world_->unit(world_->hero_id());
+    for (int i = 0; i < 4; ++i) {
+        const pw::SkillSlot& k = world_->skill_slots()[i];
+        if (!k.skill) continue;
+        Dictionary d;
+        d["slot"] = i;
+        d["id"] = k.skill->id;
+        std::string title = data_.text("skill_name_" + std::to_string(k.skill->id));
+        d["name"] = gstr(title.empty() ? k.skill->name : title);
+        d["active"] = k.skill->active;
+        d["level"] = k.level;
+        d["next_hero_level"] = k.level < 3 ? k.skill->lv[k.level] : 0;
+        d["cd"] = k.cd;
+        d["cd_full"] = k.cd_full;
+        d["mp"] = world_->skill_mp_cost(i);
+        d["needs_target"] = world_->skill_needs_target(i);
+        d["can_learn"] = world_->can_learn(i);
+        d["ready"] = world_->skill_ready(i);
+        d["casting"] = h && h->skill_slot == i;
+        out.push_back(d);
+    }
+    return out;
+}
+
+int PWGame::get_skill_points() const { return world_ ? world_->skill_points() : 0; }
+
+bool PWGame::learn_skill(int slot) { return world_ && world_->learn_skill(slot); }
+
+bool PWGame::train_hero(bool hp) { return world_ && world_->train_hero(hp); }
+
+bool PWGame::use_skill(int slot, int target_unit, const Vector2& pos) {
+    return world_ && world_->use_skill(slot, target_unit, pos.x, pos.y);
+}
+
 String PWGame::text(const String& id) const { return gstr(data_.text(str(id))); }
 
 String PWGame::error() const { return gstr(error_); }
@@ -236,6 +273,11 @@ void PWGame::_bind_methods() {
     ClassDB::bind_method(D_METHOD("get_autoplay"), &PWGame::get_autoplay);
     ClassDB::bind_method(D_METHOD("order_move", "pos"), &PWGame::order_move);
     ClassDB::bind_method(D_METHOD("order_attack", "unit_id"), &PWGame::order_attack);
+    ClassDB::bind_method(D_METHOD("get_skills"), &PWGame::get_skills);
+    ClassDB::bind_method(D_METHOD("get_skill_points"), &PWGame::get_skill_points);
+    ClassDB::bind_method(D_METHOD("learn_skill", "slot"), &PWGame::learn_skill);
+    ClassDB::bind_method(D_METHOD("train_hero", "hp"), &PWGame::train_hero);
+    ClassDB::bind_method(D_METHOD("use_skill", "slot", "target_unit", "pos"), &PWGame::use_skill);
     ClassDB::bind_method(D_METHOD("get_units"), &PWGame::get_units);
     ClassDB::bind_method(D_METHOD("get_projectiles"), &PWGame::get_projectiles);
     ClassDB::bind_method(D_METHOD("get_beams"), &PWGame::get_beams);

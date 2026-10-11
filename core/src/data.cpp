@@ -113,6 +113,48 @@ bool GameData::load(const std::string& root) {
         effects_[f.id] = f;
     }
 
+    if (!open(doc, root + "/Data/skill_list.xml", error_)) return false;
+    for (auto e : doc.child("skill_table").children("skill")) {
+        SkillData k;
+        k.id = e.attribute("id").as_int();
+        k.name = e.attribute("name").as_string();
+        std::string type = e.attribute("type").as_string();
+        k.type = type == "buff" ? SkillType::Buff : type == "multi_buff" ? SkillType::MultiBuff : SkillType::Weapon;
+        static const std::map<std::string, Attr> attrs = {
+            {"hp", Attr::Hp}, {"mp", Attr::Mp}, {"power", Attr::Power}, {"armor", Attr::Armor},
+            {"damage", Attr::Damage}, {"critical", Attr::Critical}, {"hp_sec", Attr::HpSec},
+            {"mp_sec", Attr::MpSec}, {"hp_option", Attr::HpOption}, {"mp_option", Attr::MpOption},
+            {"return", Attr::Return}, {"delay", Attr::Delay}, {"speed", Attr::Speed}, {"range", Attr::Range},
+            {"mp_discount", Attr::MpDiscount}, {"armor_per", Attr::ArmorPer}, {"berserker", Attr::Berserker},
+            {"berserker2", Attr::Berserker2}, {"weapon", Attr::Weapon}};
+        auto a = attrs.find(e.attribute("attribute").as_string());
+        k.attr = a == attrs.end() ? Attr::Damage : a->second;
+        k.active = truthy(e.attribute("active"));
+        k.leaf = truthy(e.attribute("leaf"));
+        k.cost = e.attribute("cost").as_int();
+        k.value1 = e.attribute("value_1").as_int();
+        k.grow1 = e.attribute("grow_value_1").as_int();
+        k.value2 = e.attribute("value_2").as_int();
+        k.grow2 = e.attribute("grow_value_2").as_int();
+        k.range = e.attribute("range").as_int();
+        k.delay = e.attribute("delay").as_int();
+        k.mp = e.attribute("mp").as_int();
+        k.grow_mp = e.attribute("grow_mp").as_int();
+        k.effect_id = e.attribute("effect_id").as_int();
+        k.weapon_id = e.attribute("weapon_id").as_int();
+        k.lv[0] = e.attribute("lv1").as_int();
+        k.lv[1] = e.attribute("lv2").as_int();
+        k.lv[2] = e.attribute("lv3").as_int();
+        k.sound = e.attribute("sound").as_string();
+        skills_[k.id] = k;
+    }
+    if (!open(doc, root + "/Data/hero_skill_list.xml", error_)) return false;
+    for (auto h : doc.child("hero_skill_list").children("hero"))
+        for (auto k : h.children("skill")) hero_skills_[h.attribute("id").as_int()].push_back(k.attribute("id").as_int());
+    if (!open(doc, root + "/Data/boss_skill_list.xml", error_)) return false;
+    for (auto b : doc.child("boss_skill_list").children("boss"))
+        boss_skills_[b.attribute("id").as_int()] = b.attribute("skill_id").as_int();
+
     if (!open(doc, root + "/Data/object_list.xml", error_)) return false;
     for (auto e : doc.child("object_list").children("object")) {
         ObjectInfo o;
@@ -149,6 +191,21 @@ const UnitData* GameData::unit(const std::string& name) const {
 const TowerData* GameData::tower(const std::string& name) const {
     auto it = towers_.find(name);
     return it == towers_.end() ? nullptr : &it->second;
+}
+
+const SkillData* GameData::skill(int id) const {
+    auto it = skills_.find(id);
+    return it == skills_.end() ? nullptr : &it->second;
+}
+
+std::vector<int> GameData::hero_skills(int hero_unit_id) const {
+    auto it = hero_skills_.find(hero_unit_id);
+    return it == hero_skills_.end() ? std::vector<int>{} : it->second;
+}
+
+int GameData::boss_skill(int unit_id) const {
+    auto it = boss_skills_.find(unit_id);
+    return it == boss_skills_.end() ? 0 : it->second;
 }
 
 const WeaponData* GameData::weapon(int id) const {
