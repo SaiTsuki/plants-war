@@ -12,6 +12,9 @@ var left := 0.0
 
 
 func _ready() -> void:
+	if not Session.has_data():
+		get_tree().change_scene_to_file.call_deferred("res://scenes/import.tscn")
+		return
 	set_anchors_preset(Control.PRESET_FULL_RECT)
 	# Запуски для проверок (кроме снимка экрана) разбирает меню.
 	var own := ["--save=", "--scene-shot=", "--shot-at=", "--call="]

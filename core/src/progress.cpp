@@ -134,29 +134,45 @@ StageOutcome Progress::settle(int s, int d, const Mission& m, bool win, float ti
         o.bonus_leaf = first_clear_leaf(s, d);
         leaf += o.bonus_leaf;
     }
-    if (o.first_clear && !m.rewards.empty()) {
+    if (!m.rewards.empty()) {
         // ClearUI::Initialize: одна награда, выбор по весам rand (0 — вес 1), количество равномерно
-        // в [start_count, end_count]. Повторная победа — "no_reward".
-        int total = 0;
-        for (const Reward& r : m.rewards) total += std::max(1, r.rand);
-        int roll = std::uniform_int_distribution<int>(0, total - 1)(rng);
-        const Reward* pick = &m.rewards.back();
-        for (const Reward& r : m.rewards) {
-            roll -= std::max(1, r.rand);
-            if (roll < 0) {
-                pick = &r;
-                break;
-            }
-        }
-        int lo = pick->start_count, hi = std::max(pick->start_count, pick->end_count);
+        // в [start_count, end_count]. Оригинал на пройденной стадии даёт "no_reward"; порт (свободный параметр)
+        // выдаёт награду за каждую победу: на повторной берётся та же таблица миссии без дорогих leaf/sp,
+        // количество ×0.5 / 0.75 / 1.0 по сложности.
+        const bool repeat = !o.first_clear;
+        std::vector<const Reward*> pool;
+        for (const Reward& r : m.rewards)
+            if (!repeat || (r.type != "sp" && r.type != "leaf")) pool.push_back(&r);
         o.reward_given = true;
-        o.reward_type = pick->type;
-        o.reward_item = pick->item;
-        o.reward_count = std::uniform_int_distribution<int>(lo, hi)(rng);
-        if (pick->type == "gold") gold += o.reward_count;
-        else if (pick->type == "leaf") leaf += o.reward_count;
-        else if (pick->type == "item") add_item(pick->item, o.reward_count);
-        else if (pick->type == "sp") sp += o.reward_count;
+        if (pool.empty()) {
+            o.reward_type = "gold";
+            o.reward_count = std::max(1, stage_gold(s, d) / 2);
+        } else {
+            int total = 0;
+            for (const Reward* r : pool) total += std::max(1, r->rand);
+            int roll = std::uniform_int_distribution<int>(0, total - 1)(rng);
+            const Reward* pick = pool.back();
+            for (const Reward* r : pool) {
+                roll -= std::max(1, r->rand);
+                if (roll < 0) {
+                    pick = r;
+                    break;
+                }
+            }
+            int lo = pick->start_count, hi = std::max(pick->start_count, pick->end_count);
+            if (repeat) {
+                const float k = 0.5f + 0.25f * float(d);
+                lo = std::max(1, int(float(lo) * k));
+                hi = std::max(lo, int(float(hi) * k));
+            }
+            o.reward_type = pick->type;
+            o.reward_item = pick->item;
+            o.reward_count = std::uniform_int_distribution<int>(lo, hi)(rng);
+        }
+        if (o.reward_type == "gold") gold += o.reward_count;
+        else if (o.reward_type == "leaf") leaf += o.reward_count;
+        else if (o.reward_type == "item") add_item(o.reward_item, o.reward_count);
+        else if (o.reward_type == "sp") sp += o.reward_count;
     }
     o.gold = stage_gold(s, d) + boss_kills * 10;
     gold += o.gold;

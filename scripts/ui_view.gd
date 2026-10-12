@@ -21,6 +21,20 @@ var _down := ""  # нажатая кнопка
 ## Сдвиг всей раскладки, px оригинала: "multi"-раскладки (строка магазина, ячейка инвентаря) рисуются
 ## в нескольких местах (IconSlideBar) — по экземпляру UiView на место.
 var offset := Vector2.ZERO
+## Свободные параметры порта для широкого экрана: zoom > 1 уменьшает раскладку (бой — не телефонный масштаб);
+## edge_x — элементы дальше 100 px от центра по X прижаты к краям окна (кнопки верхней панели в углы).
+var zoom := 1.0
+var edge_x := false
+## anchor_y — панели боя: элемент дальше 120 px от центра по Y держится за ближний край окна (верх/низ).
+var anchor_y := false
+## Множитель системного шрифта: размер из раскладки (iOS) × 1.25 на телефоне, на ПК мельче.
+const TEXT_K := 1.0
+## Порог прижатия к низу окна: кнопка прокачки боя (ingame_bottom, y = 109) должна держаться у полосы скиллов;
+## нижняя панель карты мира (y от 45) прижата целиком.
+var bottom_from := 100.0
+const MIN_BOX := Vector2(40.0, 20.0)  # плашка меньше — иконка под надписью, не контейнер
+const MIN_FONT := 8
+const FIT_MIN := 0.8  # длинный текст ужимается не ниже этой доли номинального кегля
 var _alt_tex := {}  # ani -> текстуры картинок с чужим ani (иконки предметов)
 
 
@@ -52,7 +66,73 @@ func setup(m: PWModels, layout: String, ani_override := "") -> bool:
 	_bold_font.variation_embolden = 0.8
 	set_anchors_preset(Control.PRESET_FULL_RECT)
 	mouse_filter = Control.MOUSE_FILTER_IGNORE  # нажатия разбирает сцена (press/release), раскладок несколько
+	_fit_wrapped()
 	return true
+
+
+## Границы для длинных текстов (свободный параметр порта: системный шрифт крупнее iOS-ного): у каждой надписи с
+## шириной (TextBox width) высота ограничена контейнером — кнопкой или плашкой, внутри которой она стоит;
+## _draw_text ужимает кегль, пока перенесённый текст не влезет (не ниже MIN_FONT).
+func _fit_wrapped() -> void:
+	for e in items:
+		if e.kind != "text" or float(e.get("width", 0)) <= 0.0:
+			continue
+		var c := container_of(e)
+		if c.has_area():
+			var top := float(e.pos.y)
+			var h := c.end.y - top if str(e.valign) != "middle" else 2.0 * minf(top - c.position.y, c.end.y - top)
+			if h >= 2.0 * float(e.size) * 1.25:  # меньше двух строк — это не поле абзаца (заголовок-плашка над ним)
+				e["fit_h"] = h
+
+
+## Прямоугольник раскладки, внутри которого стоит надпись: наименьшая кнопка (область нажатия) или плашка
+## (ролик не меньше MIN_BOX и не больше экрана), содержащая точку надписи. Пустой — контейнера нет.
+func container_of(e: Dictionary) -> Rect2:
+	var best := Rect2()
+	var best_a := 1e12
+	var p: Vector2 = e.pos
+	for c in items:
+		var r := Rect2()
+		var k := 1.0
+		if c.kind == "button":
+			var a: Rect2 = c.area
+			r = Rect2(c.pos + a.position - a.size * 0.5, a.size)
+			k = 0.5  # кнопка важнее плашки
+		elif c.kind == "image":
+			r = _movie_rect(c)
+			if r.size.x < MIN_BOX.x or r.size.y < MIN_BOX.y or r.size.x > VW or r.size.y > VH * 0.5:
+				continue
+		else:
+			continue
+		if not r.grow(2.0).has_point(p):
+			continue
+		# Две кнопки могут перекрываться областями (quick1..3): выигрывает та, чей центр ближе к надписи.
+		var a2 := r.size.x * r.size.y * k + (r.get_center() - p).length() * 0.01
+		if a2 < best_a:
+			best_a = a2
+			best = r
+	return best
+
+
+## Прямоугольник ролика картинки в координатах раскладки (объединение частей кадра 0).
+func _movie_rect(c: Dictionary) -> Rect2:
+	var mv := _movie_of(c)
+	if mv == "" or models == null:
+		return Rect2()
+	var tx := textures
+	var f: PackedFloat32Array = models.ani_movie_frame(ani, mv, 0)
+	var r := Rect2()
+	var first := true
+	for i in f.size() / 7:
+		var k := i * 7
+		var ti := int(f[k])
+		if ti >= tx.size() or tx[ti] == null or f[k + 6] <= 0.01:
+			continue
+		var sz: Vector2 = tx[ti].get_size() * Vector2(f[k + 3], f[k + 4])
+		var pr := Rect2(c.pos + Vector2(f[k + 1], f[k + 2]) - sz * 0.5, sz)
+		r = pr if first else r.merge(pr)
+		first = false
+	return r
 
 
 ## Один ролик по центру без раскладки (MoviePlayer сцен Logo/Ending): картинка с именем "movie".
@@ -153,7 +233,7 @@ func _process(delta: float) -> void:
 
 
 func ui_scale() -> float:
-	return size.y / VH
+	return size.y / VH / zoom
 
 
 ## Точка раскладки -> экран.
@@ -161,10 +241,14 @@ func to_screen(p: Vector2) -> Vector2:
 	p += offset
 	var s := ui_scale()
 	var x := size.x * 0.5 + p.x * s
+	if edge_x and absf(p.x) > 100.0:
+		x = (p.x + VW * 0.5) * s if p.x < 0.0 else size.x - (VW * 0.5 - p.x) * s
 	var y := size.y * 0.5 + p.y * s
-	if p.y < -120.0:
+	if not anchor_y:
+		pass
+	elif p.y < -120.0:
 		y = (p.y + VH * 0.5) * s
-	elif p.y > 120.0:
+	elif p.y > bottom_from:
 		y = size.y - (VH * 0.5 - p.y) * s
 	return Vector2(x, y)
 
@@ -233,21 +317,15 @@ func _draw_text(e: Dictionary, origin: Vector2, s: float) -> void:
 	var col: Color = e.color
 	if bool(e.system_font) or font.is_empty():
 		var fnt: Font = _bold_font if bool(e.bold) else ThemeDB.fallback_font
-		var fs := maxi(1, int(round(float(e.size) * 1.25 * s)))
+		var fs := maxi(1, int(round(float(e.size) * TEXT_K * s)))
 		var w := float(e.get("width", 0)) * s
 		if w > 0.0 and fnt.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x > w:
-			# Поле с шириной (TextBox width): перенос по словам.
-			var msz := fnt.get_multiline_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, w, fs)
-			var mat := _aligned(e, origin, msz)
-			# Системный шрифт порта крупнее iOS-ного: длинный текст у края окна или выше max_h (px оригинала,
-			# задаёт сцена) уменьшать, пока не влезет.
-			var max_y := minf(size.y - 2.0 * s, mat.y + float(e.get("max_h", 1e6)) * s)
-			while fs > 8 and mat.y + msz.y > max_y:
-				fs -= 1
-				msz = fnt.get_multiline_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, w, fs)
-				mat = _aligned(e, origin, msz)
+			# Поле с шириной (TextBox width): перенос по словам, длинный текст ужимается и обрезается (fit_wrapped).
+			var win := size.y - 2.0 * s - origin.y  # до нижнего края окна
+			var fit := fit_wrapped(e, text, s, win if str(e.valign) != "middle" else 2.0 * win)
+			var mat := _aligned(e, origin, fit.size)
 			draw_set_transform(Vector2.ZERO)
-			draw_multiline_string(fnt, mat + Vector2(0, fnt.get_ascent(fs)), text, HORIZONTAL_ALIGNMENT_LEFT, w, fs, -1, col)
+			draw_multiline_string(fnt, mat + Vector2(0, fnt.get_ascent(fit.fs)), fit.text, HORIZONTAL_ALIGNMENT_LEFT, w, fit.fs, -1, col)
 			return
 		var sz := fnt.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, fs)
 		var at := _aligned(e, origin, sz)
@@ -273,6 +351,30 @@ func _draw_text(e: Dictionary, origin: Vector2, s: float) -> void:
 			draw_texture_rect_region(font.texture, Rect2(x, 0, r.size.x, r.size.y), r, col)
 			x += r.size.x + int(font.spacing)
 		draw_set_transform(Vector2.ZERO)
+
+
+## Перенос длинного текста в границах высоты (свободный параметр порта: системный шрифт крупнее iOS-ного).
+## Бюджет — min(max_h сцены, fit_h контейнера, extra); кегль ужимается до FIT_MIN номинала (не ниже MIN_FONT),
+## если и так не влезает — текст обрезается по словам с «…». Возвращает {fs, text, size} (size — px окна).
+func fit_wrapped(e: Dictionary, text: String, s: float, extra := 1e9) -> Dictionary:
+	var fnt: Font = _bold_font if bool(e.bold) else ThemeDB.fallback_font
+	var nominal := maxi(1, int(round(float(e.size) * TEXT_K * s)))
+	var w := float(e.get("width", 0)) * s
+	var budget := minf(minf(float(e.get("max_h", 1e6)), float(e.get("fit_h", 1e6))) * s, extra)
+	var fs := nominal
+	var floor_fs := mini(nominal, maxi(MIN_FONT, int(round(nominal * FIT_MIN))))
+	var sz := fnt.get_multiline_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, w, fs)
+	while fs > floor_fs and sz.y > budget:
+		fs -= 1
+		sz = fnt.get_multiline_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, w, fs)
+	if sz.y > budget:
+		var words := text.split(" ")
+		var n := words.size()
+		while n > 1 and sz.y > budget:
+			n -= 1
+			text = " ".join(words.slice(0, n)).rstrip(".,;:!? \n") + "…"
+			sz = fnt.get_multiline_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, w, fs)
+	return {"fs": fs, "text": text, "size": sz}
 
 
 func _aligned(e: Dictionary, origin: Vector2, sz: Vector2) -> Vector2:

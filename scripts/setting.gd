@@ -94,6 +94,8 @@ func _ready() -> void:
 	_layer.draw.connect(_draw_icons)
 	add_child(_layer)
 	bottom = _make_ui("setting_bottom_ui")
+	# Описание под названием — до кнопок BACK/OK (y 201): 29 px раскладки, длинное ужимается и обрезается (UiView.fit_wrapped).
+	bottom.by_name.comment_txt["max_h"] = 29.0
 	popup = _make_ui("popup_ui")
 	points_ui = _make_ui("setting_popup4_ui")
 	popup.visible = false
@@ -604,7 +606,7 @@ func _tray_pos(i: int) -> Vector2:
 
 func _draw() -> void:
 	_c = self
-	draw_rect(Rect2(Vector2.ZERO, size), Color.BLACK)
+	SideFill.draw(self, size, VW * _scale())
 	_draw_movie(MAIN, "bg_default", 0, _to_screen(Vector2.ZERO), _scale())
 
 
@@ -667,7 +669,7 @@ func _draw_price(p: Vector2, s: float, price: int, leaf: bool) -> void:
 
 func _draw_label(p: Vector2, text: String, s: float, size_px: int) -> void:
 	var fnt := ThemeDB.fallback_font
-	var fs := maxi(1, int(round(size_px * 1.25 * s)))
+	var fs := maxi(1, int(round(size_px * 1.0 * s)))
 	var at := _to_screen(p)
 	_c.draw_set_transform(Vector2.ZERO)
 	_c.draw_string_outline(fnt, at + Vector2(0, fnt.get_ascent(fs) * 0.5), text, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, 4, Color.BLACK)

@@ -3,7 +3,6 @@ extends Node3D
 ## 1 тайл = 1 единица Godot; игровые пиксели переводятся делением на TILE.
 
 const TILE := 32.0
-const DATA_DIR := "res://data"
 ## PlayScene::SetCamera: глаз в (0, 70, 80)/zoom от точки взгляда, zoom по умолчанию 0.22.
 const CAM_BACK := 70.0
 const CAM_UP := 80.0
@@ -17,6 +16,11 @@ var models := PWModels.new()
 var views := {}  # id -> {root, parts: [Node3D], players: [AnimationPlayer], anim, kind}
 var fx := preload("res://scripts/effects.gd").new()  # эффекты, снаряды, лучи (.wa2)
 const UiView := preload("res://scripts/ui_view.gd")
+## Масштаб HUD боя на ПК (свободный параметр): раскладка 320×480 делится на него — не телефонный размер.
+const HUD_ZOOM := 1.6
+const EDGE_PX := 4.0
+const SHAKE_TIME := 0.45
+const SHAKE_AMP := 0.45  # тайла
 var ui_top: UiView  # раскладки оригинала (UI/*.xml)
 var ui_bottom: UiView
 var ui_wave: UiView
@@ -36,7 +40,13 @@ var outcome := {}
 var paused := false
 var zoom := 0.22
 var cam_focus := Vector2.ZERO
+var tutorial: Node  # scripts/tutorial.gd: подсказки обучающих стадий
 var follow_hero := true
+var shake_t := 0.0  # тряска камеры: weapon_list quake="true" (амплитуда и время — свободные параметры)
+var minimap_on := false  # кнопки minimap_up/down верхней панели
+var _map_wh := Vector2.ZERO  # размер карты, px
+var hold_on := false  # кнопка HOLD: герой стоит на месте (Hero::SetCommand(5))
+var _mouse_seen := false
 var result_shown := false
 var shot_path := ""  # --shot=путь.png --shot-at=сек: снимок экрана и выход (для проверок)
 var shot_at := 0.0
@@ -52,7 +62,7 @@ var quitting := false
 
 
 func _ready() -> void:
-	var dir := ProjectSettings.globalize_path(DATA_DIR)
+	var dir := Session.data_dir()
 	if not DirAccess.dir_exists_absolute(dir):
 		_fatal("Нет ресурсов игры. Запусти: python3 tools/import_apk.py <путь к APK>")
 		return
@@ -62,6 +72,8 @@ func _ready() -> void:
 	var args := _cmdline()
 	stage = args.get("stage", stage)
 	hero_unit_id = int(args.get("hero", hero_unit_id))
+	if args.has("tutorial") and Session.tutorial == 0:  # проверка обучающей стадии: --tutorial=N
+		Session.tutorial = int(args.tutorial)
 	difficulty = int(args.get("difficulty", difficulty))
 	if Session.from_map:
 		# Бой с карты мира: стадия и сложность оттуда, герой и очки характеристик — из сохранения.
@@ -77,7 +89,16 @@ func _ready() -> void:
 	if args.has("speed"):
 		Engine.time_scale = float(args.speed)
 	var started := false
-	if Session.infinity:
+	if Session.tutorial > 0:
+		# Обучающая стадия: тестовый бой без карты мира; предметы и герой — из сохранения.
+		stage = "tutorial_%03d" % Session.tutorial
+		game.load_progress(Session.save_path())
+		hero_unit_id = int(game.get_progress().hero)
+		if Session.tutorial == 4:  # подсказки 12–13: есть что использовать
+			game.add_item(1, 3)
+			game.add_quick(1)
+		started = game.start(stage, hero_unit_id, 0)
+	elif Session.infinity:
 		started = game.start_infinity()
 	elif Session.from_map:
 		game.select_stage(Session.stage, Session.difficulty)
@@ -88,7 +109,9 @@ func _ready() -> void:
 		_fatal("Стадия не запустилась: " + game.error())
 		return
 	game.set_autoplay(args.get("auto", "0") == "1")
-	add_child(models.build_ground(game.get_map()))
+	var gm: Dictionary = game.get_map()
+	_map_wh = Vector2(int(gm.w), int(gm.h)) * TILE
+	add_child(models.build_ground(gm))
 	add_child(fx)
 	fx.setup(game, models, camera, func(id: int) -> Node3D:
 		var v: Dictionary = views.get(id, {})
@@ -109,8 +132,15 @@ func _ready() -> void:
 			shop.open("item")
 		"upgrade":
 			bar.open_upgrade()
+		"guide":
+			bar.open_upgrade()
+			get_tree().create_timer(0.5).timeout.connect(bar.open_guide)
 		"pause":
 			_toggle_pause()
+		"minimap":
+			_on_ui_button("minimap_up")
+		"hold":
+			_on_ui_button("hold")
 
 
 func _cmdline() -> Dictionary:
@@ -134,6 +164,8 @@ func _process(delta: float) -> void:
 		game.step(minf(delta, 0.1))
 	_sync(delta)
 	_handle_events()
+	if tutorial:
+		tutorial.update(delta)
 	_update_camera(delta)
 	_update_hud()
 	if ach_bar:
@@ -210,13 +242,11 @@ func _animate(v: Dictionary, u: Dictionary) -> void:
 			continue
 		# Новая атака — перезапуск анимации, даже если предыдущая была тоже атакой.
 		var restart: bool = want == "attack" and float(u.state_time) < float(v.get("last_t", 0.0))
-		if ap.current_animation != name or restart:
+		# Разовые ролики (end, attack) после конца сбрасывают current_animation в "" — сравнение с ним перезапускало
+		# смерть каждый кадр (мерцание первых кадров); assigned_animation остаётся, поза последнего кадра держится.
+		if ap.assigned_animation != name or restart:
 			ap.play(name)
-		if want == "end" and not ap.is_playing():
-			pass
 	v["last_t"] = u.state_time
-	if u.state == "end" and (u.kind == "tower" or u.kind == "holy"):
-		v.root.scale.y = maxf(0.25, v.root.scale.y - 0.02 * v.root.scale.x)
 
 
 # --- События: цифры урона, звуки, итог боя ---
@@ -231,6 +261,8 @@ func _handle_events() -> void:
 				_play_sound(e.name)
 			"level_up":
 				_play_sound("effect_levelup")
+			"quake":
+				shake_t = SHAKE_TIME
 			"big_wave":
 				_show_wave()
 				_play_sound("effect_warning")
@@ -267,6 +299,10 @@ func _finish(win: bool) -> void:
 	result_shown = true
 	_play_music("bgm_stageclear.mp3" if win else "bgm_missionfail.mp3", false)
 	print("result: %s t=%.1f" % ["win" if win else "lose", float(game.get_status().time)])
+	if Session.tutorial > 0:
+		await get_tree().create_timer(2.5).timeout
+		Session.finish_tutorial_stage(win, game)
+		return
 	if Session.infinity:
 		outcome = game.finish_infinity()
 		if not game.save_progress(Session.save_path()):
@@ -330,13 +366,19 @@ func _show_result(win: bool) -> void:
 	ui_result.show_item("reward_x", not given)
 	if given:
 		var what := ""
+		# ClearUI::SetReward: ролик reward_ani из раскладки — заглушка; в картинку ставится иконка награды из item_icon_ani
+		# (gold / leaf / sp, у предмета — его иконка), без повтора.
+		var icon := str(outcome.reward_type)
 		match str(outcome.reward_type):
 			"item":
 				what = game.text("item_name_%d" % int(outcome.reward_item))
+				icon = str(items_info.get(int(outcome.reward_item), {}).get("icon", ""))
 			"sp":
 				what = "Stat Point"
 			var other:
 				what = game.text(other)
+		ui_result.set_icon("reward_ani", "item_icon_ani", icon)
+		ui_result.by_name["reward_ani"].repeat = false
 		ui_result.set_text("comment_txt", "%s x%d" % [what, int(outcome.reward_count)])
 	else:
 		ui_result.set_text("comment_txt", game.text("no_reward"))
@@ -401,13 +443,51 @@ func _update_camera(delta: float) -> void:
 	var hero := _hero()
 	if follow_hero and not hero.is_empty():
 		cam_focus = cam_focus.lerp(Vector2(hero.x, hero.y), minf(1.0, delta * 5.0))
-	var pan := Input.get_vector("ui_left", "ui_right", "ui_up", "ui_down")
+	# Камера как в Dota (свободный параметр): WASD и стрелки, у края окна — рамка; Space — вернуть к герою.
+	var pan := Vector2(
+		float(Input.is_physical_key_pressed(KEY_D) or Input.is_physical_key_pressed(KEY_RIGHT)) - float(Input.is_physical_key_pressed(KEY_A) or Input.is_physical_key_pressed(KEY_LEFT)),
+		float(Input.is_physical_key_pressed(KEY_S) or Input.is_physical_key_pressed(KEY_DOWN)) - float(Input.is_physical_key_pressed(KEY_W) or Input.is_physical_key_pressed(KEY_UP)))
+	if menu_pause or paused or ui_result:
+		pan = Vector2.ZERO
+	pan = pan.normalized()
+	if pan == Vector2.ZERO:
+		pan = _edge_pan()
 	if pan != Vector2.ZERO:
 		follow_hero = false
 		cam_focus += pan * 400.0 * delta
 	var focus := _to3d(cam_focus.x, cam_focus.y)
 	camera.position = focus + Vector3(0, CAM_UP, CAM_BACK) / zoom / TILE
+	if shake_t > 0.0:
+		shake_t -= delta
+		var k := clampf(shake_t / SHAKE_TIME, 0.0, 1.0) * SHAKE_AMP
+		camera.position += Vector3(randf_range(-k, k), randf_range(-k, k), randf_range(-k, k))
 	camera.look_at(focus)
+
+
+## Рамка камеры (управление под ПК, свободный параметр): курсор у края окна двигает камеру.
+## Работает после первого движения мыши — без неё (снимки, бот) курсор считается вне окна.
+func _edge_pan() -> Vector2:
+	if not _mouse_seen or menu_pause or paused or not DisplayServer.window_is_focused():
+		return Vector2.ZERO
+	var rect := get_viewport().get_visible_rect()
+	var mp := get_viewport().get_mouse_position()
+	if not rect.has_point(mp):
+		return Vector2.ZERO
+	var pan := Vector2.ZERO
+	if mp.x < EDGE_PX:
+		pan.x = -1.0
+	elif mp.x > rect.size.x - EDGE_PX:
+		pan.x = 1.0
+	if mp.y < EDGE_PX:
+		pan.y = -1.0
+	elif mp.y > rect.size.y - EDGE_PX:
+		pan.y = 1.0
+	return pan.normalized()
+
+
+func _input(event: InputEvent) -> void:
+	if event is InputEventMouseMotion:
+		_mouse_seen = true
 
 
 func _ground_point(screen: Vector2) -> Vector2:
@@ -463,6 +543,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		match event.button_index:
 			MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT:
 				var target := _unit_at(event.position)
+				hold_on = false
 				if target >= 0:
 					game.order_attack(target)
 				else:
@@ -501,7 +582,7 @@ func _unhandled_input(event: InputEvent) -> void:
 				_toggle_pause()
 			KEY_SPACE:
 				follow_hero = true
-			KEY_A:
+			KEY_T:
 				game.set_autoplay(not game.get_autoplay())
 				follow_hero = true
 			KEY_R:
@@ -512,6 +593,9 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_ESCAPE:
 				if ui_popup and ui_popup.visible:
 					_on_popup("cancel")
+					return
+				if bar.guide.visible:
+					bar.guide.visible = false
 					return
 				if bar.is_modal():
 					bar.close_upgrade()
@@ -615,6 +699,8 @@ func _update_hud() -> void:
 
 func _setup_ui() -> void:
 	ui_top = _make_ui("ingame_top_ui")
+	if ui_top:
+		ui_top.edge_x = true
 	ui_bottom = _make_ui("ingame_bottom_ui")
 	ui_wave = _make_ui("wave_ui")
 	if ui_wave:
@@ -651,6 +737,10 @@ func _setup_ui() -> void:
 		ui_pause.pressed.connect(_on_pause_button)
 		hud.move_child(ui_pause, -1)
 	hud.move_child(ui_popup, -1)
+	if Session.tutorial > 0:
+		tutorial = preload("res://scripts/tutorial.gd").new()
+		add_child(tutorial)
+		tutorial.setup(self, Session.tutorial)
 	ach_bar = preload("res://scripts/achievement_bar.gd").new()
 	hud.add_child(ach_bar)
 	ach_bar.setup(game, models)
@@ -675,6 +765,8 @@ func _make_ui(layout: String) -> UiView:
 	if not v.setup(models, layout):
 		v.free()
 		return null
+	v.zoom = HUD_ZOOM
+	v.anchor_y = layout in ["ingame_top_ui", "ingame_bottom_ui", "hero_regen_ui"]
 	hud.add_child(v)
 	hud.move_child(v, bars.get_index() + 1)
 	return v
@@ -693,6 +785,28 @@ func _on_ui_button(name: String) -> void:
 			_open_inventory()
 		"skill":
 			bar.open_upgrade()
+		"minimap_up", "minimap_down":
+			minimap_on = name == "minimap_up"
+			ui_top.show_item("minimap_up", not minimap_on)
+			ui_top.show_item("minimap_down", minimap_on)
+		"hold":
+			hold_on = true
+			game.order_hold()
+		"attack":
+			# ChangeMode(6) оригинала не разобран (свободный параметр): ближайший зверь — цель.
+			hold_on = false
+			var hero := _hero()
+			var best := -1
+			var best_d := INF
+			for u in game.get_units():
+				if u.side != 1 or u.state == "end" or int(u.max_hp) <= 0 or hero.is_empty():
+					continue
+				var d := Vector2(u.x - hero.x, u.y - hero.y).length()
+				if d < best_d:
+					best_d = d
+					best = u.id
+			if best >= 0:
+				game.order_attack(best)
 
 
 ## Пауза (pause_ui): продолжить, заново, на карту (с карты мира) или выход.
@@ -846,6 +960,7 @@ func _update_ui(st: Dictionary, hero: Dictionary) -> void:
 	ui_bottom.set_fill("2_mp", Rect2(154, h - 37, mp_w, 13), Color(0, 0.45, 0.66))
 	ui_bottom.set_fill("3_exp", Rect2(74, h - 19, exp_w, 9), Color(0.96, 0.83, 0.45))
 	ui_bottom.show_item("camera_on", follow_hero)
+	ui_bottom.show_item("hold_on", hold_on)
 	# PlayScene::DrawMainUI: кнопка прокачки — пока есть очки навыка.
 	ui_bottom.show_item("skill", game.get_skill_points() > 0 and not result_shown)
 	# Текст над раскладкой — ниже верхней панели.
@@ -863,7 +978,44 @@ func _show_wave() -> void:
 	get_tree().create_timer(3.0).timeout.connect(func(): ui_wave.visible = false)
 
 
+## Миникарта (кнопка minimap_up/down; рисунок свободный параметр порта): кадр камеры, святилища и юниты точками.
+func _draw_minimap() -> void:
+	if not minimap_on or ui_top == null or _map_wh == Vector2.ZERO:
+		return
+	var s := ui_top.ui_scale()
+	var box := 130.0 * s
+	var k := minf(box / _map_wh.x, box / _map_wh.y)
+	var sz := _map_wh * k
+	var org := Vector2((bars.size.x - sz.x) * 0.5, 62.0 * s)
+	bars.draw_rect(Rect2(org, sz).grow(3), Color(0.12, 0.08, 0.03, 0.85))
+	bars.draw_rect(Rect2(org, sz), Color(0.16, 0.3, 0.12, 0.9))
+	for u in game.get_units():
+		if u.state == "end" or u.kind == "prop" or int(u.max_hp) <= 0:
+			continue
+		var col := Color(0.4, 1.0, 0.4) if u.side == 0 else Color(1.0, 0.35, 0.3)
+		var r := 2.0 * s
+		if u.kind in ["holy", "tower"]:
+			r = 3.5 * s
+		elif u.kind == "hero":
+			col = Color(1, 0.95, 0.3)
+			r = 3.0 * s
+		bars.draw_circle(org + Vector2(u.x, u.y) * k, r, col)
+	# Кадр камеры: углы экрана на земле.
+	var vp := bars.size
+	var pts := PackedVector2Array()
+	for c in [Vector2(0, 0), Vector2(vp.x, 0), Vector2(vp.x, vp.y), Vector2(0, vp.y), Vector2(0, 0)]:
+		var g := _ground_point(c)
+		var tries := 0
+		while g == Vector2(-1, -1) and tries < 40 and c.y < vp.y * 0.5:  # верх кадра выше горизонта — опустить
+			c.y += vp.y * 0.02
+			g = _ground_point(c)
+			tries += 1
+		pts.append(org + g.clamp(Vector2.ZERO, _map_wh) * k)
+	bars.draw_polyline(pts, Color(1, 1, 1, 0.9), 1.0)
+
+
 func _draw_bars() -> void:
+	_draw_minimap()
 	for u in game.get_units():
 		if int(u.max_hp) <= 0 or u.state == "end" or u.kind == "prop":
 			continue

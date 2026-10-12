@@ -23,6 +23,7 @@ var slots: Array[UiView] = []
 var upgrade: UiView
 var up_slots: Array[UiView] = []  # 4 скилла + HP + MP
 var msg: UiView
+var guide: UiView  # skill_guide_ui: описание четырёх скиллов (кнопка GUIDE окна прокачки)
 var items_info := {}
 var bar_skills: Array = []  # слот полосы -> ячейка скилла героя (только активные)
 var aiming := -1            # ячейка скилла, ждущая цель
@@ -52,25 +53,32 @@ func setup(g: PWGame, m: PWModels, layer: Control) -> void:
 		v.pressed.connect(_on_up_slot.bind(i))
 		v.visible = false
 		up_slots.append(v)
+	guide = _make(layer, "skill_guide_ui")
+	guide.visible = false
+	guide.pressed.connect(func(n: String): if n == "close": guide.visible = false)
 
 
 func _make(layer: Control, layout: String) -> UiView:
 	var v := UiView.new()
 	if not v.setup(models, layout):
 		push_error("нет раскладки " + layout)
+	v.zoom = 1.6  # = HUD_ZOOM боя
+	v.anchor_y = layout in ["ingame_skill_sel_ui", "skill_msg_ui"]
 	layer.add_child(v)
 	return v
 
 
 ## Раскладки, принимающие касания, сверху вниз.
 func views() -> Array:
+	if guide.visible:
+		return [guide]
 	if upgrade.visible:
 		return [upgrade] + up_slots
 	return ([msg] if msg.visible else []) + slots
 
 
 func is_modal() -> bool:
-	return upgrade.visible
+	return upgrade.visible or guide.visible
 
 
 # --- полоса ---
@@ -210,8 +218,8 @@ func _update_upgrade() -> void:
 	upgrade.set_text("skillpoint_txt", "SKILL POINT")
 	upgrade.set_text("sp_num", str(points))
 	upgrade.set_text("close_txt", "CLOSE")
-	upgrade.show_item("guide", false)
-	upgrade.show_item("guide_txt", false)
+	upgrade.show_item("guide", true)
+	upgrade.show_item("guide_txt", true)
 	var skills: Array = game.get_skills()
 	for i in 6:
 		var v := up_slots[i]
@@ -238,6 +246,25 @@ func _update_upgrade() -> void:
 func _on_upgrade(name: String) -> void:
 	if name == "close":
 		close_upgrade()
+	elif name == "guide":
+		open_guide()
+
+
+func open_guide() -> void:
+	guide.visible = true
+	guide.set_text("close_txt", "CLOSE")
+	guide.set_text("guide_txt", "Guide")
+	var skills: Array = game.get_skills()
+	for i in 4:
+		var n := i + 1
+		var has := i < skills.size()
+		for k in ["slot%d", "icon%d", "skill%d_name", "skill%d_comment"]:
+			guide.show_item(k % n, has)
+		if not has:
+			continue
+		guide.set_icon("icon%d" % n, "skill_icon_ani", str(skills[i].icon))
+		guide.set_text("skill%d_name" % n, str(skills[i].name))
+		guide.set_text("skill%d_comment" % n, str(skills[i].info))
 
 
 func _on_up_slot(name: String, i: int) -> void:

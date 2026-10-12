@@ -67,7 +67,7 @@ func _make(layout: String, parent: Node = self) -> UiView:
 
 
 func _draw() -> void:
-	draw_rect(Rect2(Vector2.ZERO, size), Color.BLACK)
+	SideFill.draw(self, size, 320.0 * size.y / 480.0)
 	# Фон — как у подготовки к бою (main_ani "bg_default").
 	var info: Dictionary = models.ani_movie_info("main_ani", "bg_default")
 	if info.is_empty():

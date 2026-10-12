@@ -56,7 +56,7 @@ func _ready() -> void:
 	ui.set_text("newgame_txt", "NEW GAME")
 	ui.set_text("ranking_txt", "INFINITY")
 	ui.set_text("achievement_txt", "ACHIEVEMENT")
-	ui.set_text("version", "Plants War — PC port")
+	ui.set_text("version", "Plants War — PC port" + ("   [N] New game" if has_save else ""))
 	var unclaimed := 0
 	for a in game.get_achievements():
 		unclaimed += int(bool(a.done) and not bool(a.got))
@@ -81,7 +81,7 @@ func _make(layout: String) -> UiView:
 
 
 func _draw() -> void:
-	draw_rect(Rect2(Vector2.ZERO, size), Color.BLACK)
+	SideFill.draw(self, size, 320.0 * size.y / 480.0)
 
 
 func _on_button(name: String) -> void:
@@ -172,6 +172,10 @@ func _unhandled_input(event: InputEvent) -> void:
 					_on_popup("ok")
 				else:
 					_on_button("resume" if has_save else "newgame")
+			KEY_N:
+				# Порт: новая игра при существующем сохранении — с подтверждением, затем интро и обучение.
+				if has_save and not popup.visible and not option.visible and not credit.visible:
+					_ask(game.text("game_reset"), func() -> void: _on_button("newgame"))
 			KEY_ESCAPE:
 				if popup.visible:
 					_on_popup("cancel")

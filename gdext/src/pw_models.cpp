@@ -397,6 +397,61 @@ Node3D* PWModels::build_ground(const Dictionary& map) {
     mi->set_name("Tiles");
     mi->set_mesh(mesh);
     root->add_child(mi);
+
+    // Края карты: TileMap рисует три квада с Map/side.png (срез земли, к низу темнеет). Размеры квадов в
+    // декомпиляте потеряны (float) — свободный параметр: камера смотрит наискосок и за краем видна пустота,
+    // поэтому текстура ложится плоской каймой шириной 14 тайлов вокруг карты и темнеет к её внешнему краю.
+    Ref<Texture2D> side = texture("Map/side.png");
+    if (side.is_valid()) {
+        const float ext = 14.f, tile_uv = 4.f;
+        PackedVector3Array sv, sn;
+        PackedVector2Array su;
+        PackedColorArray sc;
+        // Прямоугольник [x0,x1]×[z0,z1]; v растёт от края карты наружу (vin→vout), по оси вдоль края — u.
+        auto quad = [&](float x0, float z0, float x1, float z1, bool along_x, bool outward_pos) {
+            float lenu = (along_x ? x1 - x0 : z1 - z0) / tile_uv, lenv = (along_x ? z1 - z0 : x1 - x0) / ext;
+            auto uvf = [&](float x, float z) {
+                float uu = ((along_x ? x - x0 : z - z0)) / tile_uv;
+                float vv = (along_x ? z - z0 : x - x0) / (along_x ? (z1 - z0) : (x1 - x0));
+                if (!outward_pos) vv = 1.f - vv;
+                return Vector2(uu, vv);
+            };
+            (void)lenu; (void)lenv;
+            Vector3 pa(x0, -0.02f, z0), pb(x1, -0.02f, z0), pc(x1, -0.02f, z1), pd(x0, -0.02f, z1);
+            for (Vector3 p : {pa, pb, pc, pa, pc, pd}) {
+                sv.push_back(p);
+                sn.push_back(Vector3(0, 1, 0));
+                Vector2 uv = uvf(p.x, p.z);
+                su.push_back(uv);
+                float k = 0.65f * (1.f - uv.y) * (1.f - uv.y);  // к внешнему краю — в чёрный
+                sc.push_back(Color(k, k, k, 1.f));
+            }
+        };
+        quad(-ext, h, w + ext, h + ext, true, true);        // юг
+        quad(-ext, -ext, w + ext, 0, true, false);          // север
+        quad(-ext, 0, 0, h, false, false);                  // запад
+        quad(w, 0, w + ext, h, false, true);                // восток
+        Array sa;
+        sa.resize(Mesh::ARRAY_MAX);
+        sa[Mesh::ARRAY_VERTEX] = sv;
+        sa[Mesh::ARRAY_NORMAL] = sn;
+        sa[Mesh::ARRAY_TEX_UV] = su;
+        sa[Mesh::ARRAY_COLOR] = sc;
+        Ref<ArrayMesh> smesh;
+        smesh.instantiate();
+        smesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, sa);
+        Ref<StandardMaterial3D> smat;
+        smat.instantiate();
+        smat->set_texture(BaseMaterial3D::TEXTURE_ALBEDO, side);
+        smat->set_shading_mode(BaseMaterial3D::SHADING_MODE_UNSHADED);
+        smat->set_flag(BaseMaterial3D::FLAG_ALBEDO_FROM_VERTEX_COLOR, true);
+        smat->set_cull_mode(BaseMaterial3D::CULL_DISABLED);
+        smesh->surface_set_material(0, smat);
+        MeshInstance3D* sm = memnew(MeshInstance3D);
+        sm->set_name("Sides");
+        sm->set_mesh(smesh);
+        root->add_child(sm);
+    }
     return root;
 }
 

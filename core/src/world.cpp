@@ -686,6 +686,7 @@ void World::order_move(float x, float y) {
     if (!h || h->state == State::Dead) return;
     if (h->skill_phase == SkillPhase::Approach) h->skill_slot = -1, h->skill_phase = SkillPhase::None;
     h->has_order = true;
+    h->hold = false;
     h->forced_target = false;
     h->target = -1;
     h->order_x = x;
@@ -699,9 +700,22 @@ void World::order_attack(int unit_id) {
     if (!h || !t || h->state == State::Dead || !is_enemy_of(h->side, t->side) || t->state == State::Dead) return;
     if (h->skill_phase == SkillPhase::Approach) h->skill_slot = -1, h->skill_phase = SkillPhase::None;
     h->has_order = false;
+    h->hold = false;
     h->forced_target = true;
     h->target = unit_id;
     h->repath_t = 0;
+}
+
+void World::order_hold() {
+    Unit* h = get(hero_);
+    if (!h || h->state == State::Dead) return;
+    if (h->skill_phase == SkillPhase::Approach) h->skill_slot = -1, h->skill_phase = SkillPhase::None;
+    h->has_order = false;  // Hero::SetCommand сбрасывает пути
+    h->forced_target = false;
+    h->target = -1;
+    h->hold = true;
+    h->stepping = false;
+    if (h->state == State::Move) h->state = State::Idle, h->state_time = 0;
 }
 
 int World::hero_exp_next() const {
@@ -964,6 +978,8 @@ void World::launch_weapon(Unit& u, const WeaponData* w, int target, float tx, fl
         if (w->delivery == Delivery::Effect) push(Event::Effect, -1, 0, p.tx, p.ty, w->start_effect_name);
         else push(Event::Effect, u.id, 0, u.x, u.y, w->start_effect_name);
     }
+    if (w->quake && (w->delivery == Delivery::Effect || w->delivery == Delivery::BulletEffect))
+        push(Event::Quake, -1, 0, p.tx, p.ty);
     if (w->delivery == Delivery::Effect || w->delivery == Delivery::BulletEffect) {
         // Эффект в точке цели (case 6) и 2d_bullet_effect (case 8): урон сразу при создании.
         p.x = p.tx, p.y = p.ty;
@@ -1053,6 +1069,7 @@ void World::weapon_hit(Projectile& p, Unit* owner) {
     // Weapon::Damage по attack_type, затем Weapon::AddAttributeTarget по всем задетым.
     const WeaponData* w = p.weapon;
     if (w && !w->end_effect_name.empty()) push(Event::Effect, -1, 0, p.x, p.y, w->end_effect_name);
+    if (w && w->quake) push(Event::Quake, -1, 0, p.x, p.y);  // weapon_list quake="true": метеор, землетрясение
     switch (w ? w->attack : AttackType::Single) {
     case AttackType::Single:
     case AttackType::Jump:
@@ -1342,7 +1359,7 @@ void World::update_unit(Unit& u, float dt) {
             }
             return;
         }
-        if (u.movable) {
+        if (u.movable && !u.hold) {
             move_towards(u, t->x, t->y, dt);
             return;
         }

@@ -52,6 +52,7 @@ const char* event_name(pw::Event::Type t) {
         case pw::Event::Sound: return "sound";
         case pw::Event::Effect: return "effect";
         case pw::Event::Respawn: return "respawn";
+        case pw::Event::Quake: return "quake";
     }
     return "?";
 }
@@ -149,6 +150,10 @@ void PWGame::order_move(const Vector2& pos) {
     if (world_) world_->order_move(pos.x, pos.y);
 }
 
+void PWGame::order_hold() {
+    if (world_) world_->order_hold();
+}
+
 void PWGame::order_attack(int unit_id) {
     if (world_) world_->order_attack(unit_id);
 }
@@ -202,6 +207,7 @@ Array PWGame::get_projectiles() const {
         d["side"] = int(p.side);
         d["resource"] = p.weapon ? gstr(p.weapon->resource) : String();
         d["type"] = p.weapon ? gstr(p.weapon->type) : String();
+        d["trail"] = p.weapon && p.weapon->trail;
         out.push_back(d);
     }
     return out;
@@ -307,6 +313,7 @@ Array PWGame::get_skills() const {
         std::string title = data_.text("skill_name_" + std::to_string(k.skill->id));
         d["name"] = gstr(title.empty() ? k.skill->name : title);
         d["icon"] = gstr(k.skill->name);  // ролик skill_icon_ani — имя скилла из skill_list
+        d["info"] = gstr(data_.text("skill_info_" + std::to_string(k.skill->id)));
         d["active"] = k.skill->active;
         d["level"] = k.level;
         d["next_hero_level"] = k.level < 3 ? k.skill->lv[k.level] : 0;
@@ -727,6 +734,7 @@ void PWGame::_bind_methods() {
     ClassDB::bind_method(D_METHOD("get_autoplay"), &PWGame::get_autoplay);
     ClassDB::bind_method(D_METHOD("order_move", "pos"), &PWGame::order_move);
     ClassDB::bind_method(D_METHOD("order_attack", "unit_id"), &PWGame::order_attack);
+    ClassDB::bind_method(D_METHOD("order_hold"), &PWGame::order_hold);
     ClassDB::bind_method(D_METHOD("get_skills"), &PWGame::get_skills);
     ClassDB::bind_method(D_METHOD("get_skill_points"), &PWGame::get_skill_points);
     ClassDB::bind_method(D_METHOD("learn_skill", "slot"), &PWGame::learn_skill);

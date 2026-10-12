@@ -617,9 +617,15 @@ static void progress_scenarios(const pw::GameData& data) {
     CHECK(p.record(5).grade[0] == 2 && p.stage_open(5, 1) && !p.stage_open(5, 2) && p.stage_open(6, 0));
     CHECK(p.stage == 6 && p.difficulty == 0);
     CHECK(p.gold - gold0 == win.gold + (win.reward_type == "gold" ? win.reward_count : 0));
-    // Повтор с худшим счётом: без награды, звёзды и рекорд не падают.
+    // Повтор с худшим счётом: награда есть всегда (порт), но без дорогих leaf/sp; звёзды и рекорд не падают.
     auto again = p.settle(5, 0, m, true, 600, 0, 0, 1, 10, rng);
-    CHECK(!again.first_clear && !again.reward_given && again.stars == 1 && p.record(5).grade[0] == 2);
+    CHECK(!again.first_clear && again.reward_given && again.reward_count >= 1 && again.stars == 1 && p.record(5).grade[0] == 2);
+    for (int i = 0; i < 300; ++i) {
+        pw::Progress q;
+        q.settle(5, 0, m, true, 360, 0, 0, 0, 1, rng);
+        auto rep = q.settle(5, 0, m, true, 360, 0, 0, 0, 1, rng);
+        CHECK(rep.reward_given && rep.reward_type != "leaf" && rep.reward_type != "sp" && rep.reward_count >= 1);
+    }
     // Победа на hard открывает hell.
     p.settle(5, 1, sd.missions[1], true, 200, 0, 1, 0, 10, rng);
     CHECK(p.stage_open(5, 2) && p.clears(1) == 1 && p.normal_clears() == 1);
@@ -638,7 +644,7 @@ static void progress_scenarios(const pw::GameData& data) {
     CHECK(p.save(path));
     pw::Progress r;
     CHECK(r.load(path));
-    CHECK(r.gold == p.gold && r.leaf == p.leaf && r.sp == p.sp && r.stage == 6 && r.item_count(3) == 4);
+    CHECK(r.gold == p.gold && r.leaf == p.leaf && r.sp == p.sp && r.stage == 6 && r.item_count(3) == p.item_count(3) && p.item_count(3) >= 4);
     CHECK(r.hero_stats == p.hero_stats && r.record(5).best == p.record(5).best && r.record(5).grade == p.record(5).grade);
     CHECK(r.stage_open(6, 0) && r.stage_open(5, 2) && !r.stage_open(7, 0));
     std::filesystem::remove(path);

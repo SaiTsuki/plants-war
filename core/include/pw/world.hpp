@@ -92,6 +92,7 @@ struct Unit {
     // Приказ героя: идти в точку; по пути и на месте автоатака ближайших.
     bool has_order = false;
     float order_x = 0, order_y = 0;
+    bool hold = false;           // кнопка HOLD (Hero::SetCommand(5)): стоит на месте, бьёт только в досягаемости
     bool forced_target = false;  // герой атакует указанную цель, а не ближайшую
 
     std::vector<std::pair<float, float>> path;  // дальний путь (AStar +0x138): точки по препятствиям карты
@@ -159,7 +160,7 @@ struct Beam {
 };
 
 struct Event {
-    enum Type { Hit, Crit, Death, Shot, Wave, BigWave, Win, Lose, LevelUp, Sound, Effect, Respawn };
+    enum Type { Hit, Crit, Death, Shot, Wave, BigWave, Win, Lose, LevelUp, Sound, Effect, Respawn, Quake };
     Type type;
     int unit = -1;   // кто получил / кто умер / кто стрелял
     int value = 0;   // урон и т.п.
@@ -215,6 +216,7 @@ public:
 
     void order_move(float x, float y);
     void order_attack(int unit_id);
+    void order_hold();  // PlayScene::TouchEnd "hold": Hero::SetCommand(5)
 
     const std::vector<Unit>& units() const { return units_; }
     const std::vector<Projectile>& projectiles() const { return projectiles_; }

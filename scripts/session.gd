@@ -115,8 +115,15 @@ func save_path() -> String:
 	return ProjectSettings.globalize_path(SAVE_PATH)
 
 
+## Ресурсы: рядом с проектом (res://data, разработка) или импортированные из APK в user://data (сборка).
 func data_dir() -> String:
-	return ProjectSettings.globalize_path(DATA_DIR)
+	if DirAccess.dir_exists_absolute(ProjectSettings.globalize_path(DATA_DIR)):
+		return ProjectSettings.globalize_path(DATA_DIR)
+	return ProjectSettings.globalize_path(ApkImport.OUT)
+
+
+func has_data() -> bool:
+	return DirAccess.dir_exists_absolute(ProjectSettings.globalize_path(DATA_DIR)) or ApkImport.is_installed()
 
 
 func start_battle(stage_num: int, diff: int) -> void:
@@ -160,6 +167,10 @@ func to_setting(stage_num: int, diff: int) -> void:
 	get_tree().change_scene_to_file("res://scenes/setting.tscn")
 
 
+func to_logo() -> void:
+	get_tree().change_scene_to_file("res://scenes/logo.tscn")
+
+
 func to_menu() -> void:
 	from_map = false
 	infinity = false
@@ -172,10 +183,33 @@ func to_intro() -> void:
 	get_tree().change_scene_to_file("res://scenes/intro.tscn")
 
 
-## Обучение после интро (IntroScene::PopupMethod, «да»). Сценарии обучающих стадий ещё не перенесены —
-## пока сразу карта мира.
+## Обучение после интро (IntroScene::PopupMethod, «да»): стадии tutorial_001..006 подряд, затем карта мира.
+## tutorial — номер текущей стадии обучения (0 — не обучение).
+var tutorial := 0
+const TUTORIAL_STAGES := 6
+## Награда за обучение (свободный параметр, как набор отказавшегося: tutorial_start обещает награду).
+const TUTORIAL_REWARD := [[1, 3], [2, 3], [3, 4], [5, 6]]
+
+
 func start_tutorial(_game: PWGame) -> void:
-	to_worldmap()
+	tutorial = 1
+	from_map = false
+	infinity = false
+	get_tree().change_scene_to_file("res://scenes/battle.tscn")
+
+
+## Итог стадии обучения: победа — следующая стадия или (после последней) награда и карта; поражение — заново.
+func finish_tutorial_stage(win: bool, game: PWGame) -> void:
+	if win:
+		tutorial += 1
+	if tutorial > TUTORIAL_STAGES:
+		tutorial = 0
+		for it in TUTORIAL_REWARD:
+			game.add_item(it[0], it[1])
+		game.save_progress(save_path())
+		to_worldmap()
+		return
+	get_tree().reload_current_scene()
 
 
 func to_guide() -> void:

@@ -31,6 +31,7 @@ public:
 
     void order_move(const Vector2& pos);
     void order_attack(int unit_id);
+    void order_hold();
 
     // Скиллы героя: 4 ячейки, очки навыка, прокачка, применение (по юниту или в точку).
     Array get_skills() const;

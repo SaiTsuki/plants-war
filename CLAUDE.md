@@ -5,6 +5,11 @@
 (`PWGame` — симуляция, `PWModels` — 3D-модели/анимации/земля); `scenes/` и `scripts/` — отрисовка, ввод, HUD.
 
 ## Сборка и проверка
+- Сборка для Linux (~77 МБ): `tools/export_linux.sh` → `build/export/linux/` (`start.sh` + `PlantsWar.x86_64` + `.pck` + `libplantswar.so`).
+  Нужны шаблоны экспорта Godot 4.7.2 (`~/.local/share/godot/export_templates/4.7.2.stable/linux_release.x86_64`). Расширение для экспорта собирается
+  отдельно с godot-cpp `template_release` (`build_rel/`): debug-сборка с release-шаблоном падает (порча кучи). `data*/` в сборку не входят —
+  игрок импортирует свой APK при первом запуске. Windows не поддерживается. Лист карты — `assets/worldmap/map_hN.png` из `tools/map_blender.py`
+  (`blender -b -P tools/map_blender.py -- --sheet 1 --out assets/worldmap/map_h1.png --scale 4 --samples 128`; готов только лист 1).
 - Ресурсы (один раз): `python3 tools/import_apk.py <APK>` → `data/` (XOR 0x86 .dat → .xml). В git не попадают.
 - Апскейл текстур (по желанию): `python3 tools/upscale.py` → `data_hd/` (realesrgan-ncnn-vulkan ×4, проверка
   каждого результата). `PWModels` берёт HD-картинку с логическим размером оригинала; `PW_NO_HD=1` — без неё.
@@ -20,11 +25,22 @@
   Окна информации подготовки — `scripts/info_popups.gd`, 3D-превью героя — `scripts/hero_preview.gd`.
   Биржа листьев (вкладка LEAF) и достижения — `pw::Progress` (`leaf_price`, `add_record`, `check_achievements`). Предметы в бою — `World::use_item`.
   HUD боя: полоса скиллов/предметов и окно прокачки — `scripts/battle_hud.gd`; отладочный текст — F1.
+  Обучение — `scripts/tutorial.gd` (`Session.tutorial` 1..6, проверка `-- --tutorial=N [--auto=1]`); первый запуск без ресурсов —
+  `scenes/import.tscn` (`scripts/apk_import.gd`, данные в `user://data`; `--apk=путь`); широкий экран — `scripts/side_fill.gd`, `UiView.zoom/edge_x/anchor_y`.
   Бесконечный режим — `scripts/infinity.gd`, бой `-- --play=0`. Комикс-концовка (порта нет в оригинале) — `scripts/ending.gd`: картинки
   кладутся в `data_ref/`, `python3 tools/comic_pack.py` режет их в `data_ref/comic/`; пока без них сцена пропускается.
+- Карта мира — горизонтальная (свободный параметр порта): лист 320×1024 поворачивается на 90° по часовой в рантайме
+  (`worldmap.gd`, `_sheet_texture`; «COMING SOON» листа 2 затирается), стадии (x, y) → (−y, x), прокрутка по X, панели сжаты
+  HUD_ZOOM и прижаты к краям (`UiView.bottom_from/edge_x/anchor_y`).
+- Тексты UI: `godot --headless --path . -s tools/text_audit.gd [-- --verbose]` — проверка по всем раскладкам, худшим строкам
+  (string_table, литералы, числа предельной разрядности) и набору масштабов окна, что надпись не вылезает из плашки/ячейки/
+  бюджета высоты и не налезает на соседние; код выхода 1 при ошибках. Длинные тексты ужимает/обрезает `UiView.fit_wrapped`.
+  Числа, `max_h`, позиции, которые задают сцены, продублированы в таблицах аудита — менять вместе.
+- Награда миссии: первая победа — таблица стадии (`Progress::settle`); повторная — та же таблица без leaf/sp, количество ×0.5/0.75/1.0 по сложности
+  (свободный параметр порта: у оригинала «no_reward»). Экран итогов ставит в `reward_ani` иконку награды из `item_icon_ani` (ClearUI).
 - Движение: юниты занимают клетки (`Grid::occupy`, область тайлы·2 детальных клеток); дальний путь — по
   препятствиям, ближний (`Grid::local_path`, окно 16×16) — в обход занятых клеток (`World::move_towards`).
-- Бот-герой `core/src/bot.cpp` (`pw::HeroBot`) играет только приказами игрока; в сцене — клавиша A или `-- --auto=1`
+- Бот-герой `core/src/bot.cpp` (`pw::HeroBot`) играет только приказами игрока; в сцене — клавиша T или `-- --auto=1`
   (без окна: `godot --headless --path . -- --auto=1 --speed=8` печатает `result:` и выходит).
 - Godot 4.7.2 из Steam: `~/.local/share/Steam/steamapps/common/Godot Engine/godot.x11.opt.tools.64`.
   Снимок без ручной игры: `godot --path . -- --shot=out.png --shot-at=8 [--zoom=0.6 --speed=3 --stage=stage_002 --hero=2]`

@@ -6,6 +6,11 @@ extends Control
 ## Свободные параметры: скиллы в hero_info — ряд 4 ячейки 42 px с шагом 57 на y = 19 (IconSlideBar 320×56
 ## от (−106, −2), зазор 15 из InitHeroList); полосы характеристик — доля от максимума по каталогу.
 
+## Описание в окне скилла: справа от иконки (x от −62), под строкой ACTIVE/PASSIVE (y от −28) до кнопок (y 24).
+const COMMENT_POS := Vector2(33, -2)  # центр, px раскладки
+const COMMENT_WIDTH := 190.0
+const COMMENT_MAX_H := 52.0
+
 signal unlock_unit(id: int)
 signal buy_item(id: int)
 
@@ -143,6 +148,13 @@ func show_skill(k: Dictionary) -> void:
 	var v := skill_ui
 	v.set_text("name", str(k.title))
 	v.set_text("info", "ACTIVE" if bool(k.active) else "PASSIVE")
+	# comment_txt в раскладке выключен: описание скилла (skill_info) между строкой ACTIVE/PASSIVE и кнопками.
+	# Положение и высота — свободные параметры порта (те же числа в tools/text_audit.gd).
+	var c: Dictionary = v.by_name.comment_txt
+	c["pos"] = COMMENT_POS
+	c["max_h"] = COMMENT_MAX_H
+	c["width"] = COMMENT_WIDTH
+	v.show_item("comment_txt", true)
 	v.set_text("comment_txt", str(k.info))
 	v.set_text("close_txt", "CLOSE")
 	v.set_icon("icon", "skill_icon_ani", str(k.icon))

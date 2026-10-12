@@ -31,7 +31,10 @@ target_link_libraries(pw_tests PRIVATE pw_core)
 # --- GDExtension ---
 option(PW_BUILD_GDEXT "Build the Godot extension" ON)
 if(PW_BUILD_GDEXT)
-  set(GODOTCPP_TARGET "template_debug" CACHE STRING "" FORCE)
+  # template_debug — для редактора и разработки; для экспорта tools/export_linux.sh собирает template_release отдельно.
+  set(PW_GODOTCPP_TARGET "template_debug" CACHE STRING "godot-cpp target")
+  set(PW_GDEXT_OUT "${CMAKE_SOURCE_DIR}/bin" CACHE PATH "где лежит libplantswar")
+  set(GODOTCPP_TARGET "${PW_GODOTCPP_TARGET}" CACHE STRING "" FORCE)
   add_subdirectory(extern/godot-cpp)
   add_library(pw_gdext SHARED
     gdext/src/register_types.cpp
@@ -41,6 +44,6 @@ if(PW_BUILD_GDEXT)
   target_link_libraries(pw_gdext PRIVATE pw_core godot::cpp)
   set_target_properties(pw_gdext PROPERTIES
     OUTPUT_NAME "plantswar"
-    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/bin"
+    LIBRARY_OUTPUT_DIRECTORY "${PW_GDEXT_OUT}"
   )
 endif()

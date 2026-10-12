@@ -58,7 +58,7 @@ func _on_popup(name: String) -> void:
 
 
 func _draw() -> void:
-	draw_rect(Rect2(Vector2.ZERO, size), Color.BLACK)
+	SideFill.draw(self, size, 320.0 * size.y / 480.0)
 
 
 func _gui_input(event: InputEvent) -> void:

@@ -16,6 +16,8 @@ var unit_root: Callable
 
 var _effects: Array[Dictionary] = []  # {node, unit, target, pos, kind}
 var _buff_fx := {}  # "id:name" -> эффект баффа
+const CROSS_TRAIL_MS := 200.0  # effect_trail active_time
+const CROSS_TRAIL_W := 0.5      # полуширина ленты, тайлов (свободный параметр)
 var _bullets := {}  # id снаряда -> {view, last, trail: [{pos, t}], node}
 var _beams := {}  # id луча -> {mesh, mat, scroll, start_fx, end_fx}
 var _points := {}  # "id:имя" -> Node3D служебной точки модели
@@ -245,11 +247,15 @@ func _update_bullets(delta: float, projectiles: Array) -> void:
 		v.draw_frame(camera)
 		if b.copies.size() > 0:
 			_draw_after_images(b, pos, v, delta)
+		if bool(p.get("trail", false)):
+			_draw_cross_trail(b, pos, delta)
 	for id in _bullets.keys():
 		if not seen.has(id):
 			var b: Dictionary = _bullets[id]
 			if b.view:
 				b.view.queue_free()
+			if b.get("ribbon") != null:
+				b.ribbon.queue_free()
 			for c in b.copies:
 				c.queue_free()
 			_bullets.erase(id)
@@ -275,6 +281,60 @@ func _draw_after_images(b: Dictionary, pos: Vector3, head: MovieView, delta: flo
 		c.tick = head.tick
 		c.alpha = 1.0 - float(i + 1) / float(n + 1)
 		c.draw_frame(camera)
+
+
+## cross_trail (effect_trail, weapon trail="true"): лента за снарядом из двух пересекающихся полос, active_time 200 мс.
+func _draw_cross_trail(b: Dictionary, pos: Vector3, delta: float) -> void:
+	if b.get("ribbon") == null:
+		var mi := MeshInstance3D.new()
+		mi.mesh = ImmediateMesh.new()
+		var mat := StandardMaterial3D.new()
+		mat.albedo_texture = models.texture("Image/Effect/trail.png")
+		mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+		mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+		mat.vertex_color_use_as_albedo = true
+		mi.material_override = mat
+		mi.top_level = true
+		add_child(mi)
+		b["ribbon"] = mi
+		b["rib"] = []
+	var rib: Array = b.rib
+	for t in rib:
+		t.age += delta * 1000.0
+	rib.push_front({"pos": pos, "age": 0.0})
+	while rib.size() > 2 and float(rib.back().age) > CROSS_TRAIL_MS:
+		rib.pop_back()
+	var im: ImmediateMesh = (b.ribbon as MeshInstance3D).mesh
+	im.clear_surfaces()
+	if rib.size() < 2:
+		return
+	var head: Vector3 = rib[0].pos
+	var dir: Vector3 = head - (rib.back().pos as Vector3)
+	if dir.length() < 1e-4:
+		return
+	dir = dir.normalized()
+	var side := dir.cross(Vector3.UP)
+	if side.length() < 1e-3:
+		side = Vector3.RIGHT
+	side = side.normalized()
+	var up := dir.cross(side).normalized()
+	for axis in [side, up]:
+		im.surface_begin(Mesh.PRIMITIVE_TRIANGLE_STRIP)
+		for i in rib.size():
+			var k := 1.0 - float(rib[i].age) / CROSS_TRAIL_MS
+			var w: float = CROSS_TRAIL_W * clampf(k, 0.0, 1.0)
+			var c := Color(1, 1, 1, clampf(k, 0.0, 1.0))
+			var q: Vector3 = rib[i].pos
+			var v := float(i) / float(rib.size() - 1)
+			im.surface_set_color(c)
+			im.surface_set_uv(Vector2(0, v))
+			im.surface_add_vertex(q - axis * w)
+			im.surface_set_color(c)
+			im.surface_set_uv(Vector2(1, v))
+			im.surface_add_vertex(q + axis * w)
+		im.surface_end()
 
 
 func _trail_at(trail: Array, age: float) -> Variant:
