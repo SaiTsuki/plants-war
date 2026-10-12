@@ -70,6 +70,10 @@ std::string join(const std::string& dir, const std::string& file) {
 }  // namespace
 
 const AniMovie* Ani::movie(const std::string& name) const {
+    if (name.size() > 1 && name[0] == '#') {
+        size_t i = std::stoul(name.substr(1));
+        return i < movies.size() ? &movies[i] : nullptr;
+    }
     for (auto& m : movies)
         if (m.name == name) return &m;
     return nullptr;
@@ -231,6 +235,10 @@ bool AniLibrary::load(const std::string& root) {
         }
     }
     return true;
+}
+
+void AniLibrary::add_ani(const std::string& name, const std::string& dir, const std::string& file) {
+    ani_files_.try_emplace(name, dir, file);
 }
 
 std::shared_ptr<const Ani> AniLibrary::ani(const std::string& name) {

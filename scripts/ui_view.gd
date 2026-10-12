@@ -239,8 +239,10 @@ func _draw_text(e: Dictionary, origin: Vector2, s: float) -> void:
 			# Поле с шириной (TextBox width): перенос по словам.
 			var msz := fnt.get_multiline_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, w, fs)
 			var mat := _aligned(e, origin, msz)
-			# Системный шрифт порта крупнее iOS-ного: длинный текст у края окна уменьшать, пока не влезет.
-			while fs > 8 and mat.y + msz.y > size.y - 2.0 * s:
+			# Системный шрифт порта крупнее iOS-ного: длинный текст у края окна или выше max_h (px оригинала,
+			# задаёт сцена) уменьшать, пока не влезет.
+			var max_y := minf(size.y - 2.0 * s, mat.y + float(e.get("max_h", 1e6)) * s)
+			while fs > 8 and mat.y + msz.y > max_y:
 				fs -= 1
 				msz = fnt.get_multiline_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, w, fs)
 				mat = _aligned(e, origin, msz)

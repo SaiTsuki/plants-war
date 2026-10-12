@@ -43,6 +43,8 @@ public:
     PackedFloat32Array movie_frame(const String& player, int tick);
     // Ролик ani напрямую (UI): {length, textures}; кадр — как movie_frame, номера текстур — в textures ani.
     Dictionary ani_movie_info(const String& ani, const String& movie);
+    // .wa2 вне списков ресурсов под именем name (rel_path от data/, "Image/Tutorial/img2.wa2"); movie "#N" — по номеру.
+    void add_ani(const String& name, const String& rel_path);
     PackedFloat32Array ani_movie_frame(const String& ani, const String& movie, int tick);
     // UI-раскладка из ui_list: {ani, font, items: [словарь элемента в порядке отрисовки]}; пусто — нет.
     Dictionary ui_layout(const String& name);

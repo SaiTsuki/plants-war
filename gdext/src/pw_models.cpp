@@ -108,6 +108,13 @@ Dictionary PWModels::ani_movie_info(const String& ani, const String& movie) {
     return d;
 }
 
+void PWModels::add_ani(const String& name, const String& rel_path) {
+    std::string p = str(rel_path);
+    size_t slash = p.rfind('/');
+    std::string dir = slash == std::string::npos ? "" : "/" + p.substr(0, slash + 1);
+    ani_.add_ani(str(name), dir, p.substr(slash == std::string::npos ? 0 : slash + 1));
+}
+
 PackedFloat32Array PWModels::ani_movie_frame(const String& ani, const String& movie, int tick) {
     PackedFloat32Array out;
     auto a = ani_.ani(str(ani));
@@ -405,6 +412,7 @@ void PWModels::_bind_methods() {
     ClassDB::bind_method(D_METHOD("effect_node", "name"), &PWModels::effect_node);
     ClassDB::bind_method(D_METHOD("ani_movie_info", "ani", "movie"), &PWModels::ani_movie_info);
     ClassDB::bind_method(D_METHOD("ani_movie_frame", "ani", "movie", "tick"), &PWModels::ani_movie_frame);
+    ClassDB::bind_method(D_METHOD("add_ani", "name", "rel_path"), &PWModels::add_ani);
     ClassDB::bind_method(D_METHOD("ui_layout", "name"), &PWModels::ui_layout);
     ClassDB::bind_method(D_METHOD("bitmap_font", "name"), &PWModels::bitmap_font);
 }

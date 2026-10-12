@@ -31,7 +31,7 @@ func _ready() -> void:
 
 
 ## Проверка экранов: `godot --path . res://scenes/X.tscn -- --scene-shot=out.png [--call=метод,метод:арг]
-## [--shot-at=с]` — вызвать методы сцены по очереди (с одним строковым аргументом после ":"), снять окно и выйти.
+## [--shot-at=с]` — вызвать методы сцены по очереди (с одним аргументом после ":" — число или строка), снять окно и выйти.
 func _scene_shot(path: String) -> void:
 	var at := 1.5
 	var calls: PackedStringArray = []
@@ -44,7 +44,7 @@ func _scene_shot(path: String) -> void:
 	for c in calls:
 		var m := c.split(":", true, 1)
 		if m.size() == 2:
-			get_tree().current_scene.call(m[0], m[1])
+			get_tree().current_scene.call(m[0], m[1].to_int() if m[1].is_valid_int() else m[1])
 		else:
 			get_tree().current_scene.call(c)
 		await get_tree().create_timer(0.3).timeout
@@ -147,6 +147,11 @@ func to_intro() -> void:
 ## пока сразу карта мира.
 func start_tutorial(_game: PWGame) -> void:
 	to_worldmap()
+
+
+func to_guide() -> void:
+	from_map = false
+	get_tree().change_scene_to_file("res://scenes/guide.tscn")
 
 
 func to_achievement() -> void:

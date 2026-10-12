@@ -39,7 +39,7 @@ func _ready() -> void:
 	ui.pressed.connect(_on_button)
 	option.pressed.connect(_on_option)
 	popup.pressed.connect(_on_popup)
-	for n in ["web", "gift", "policy", "morecoin", "info", "logo_kr", "guide"]:
+	for n in ["web", "gift", "policy", "morecoin", "info", "logo_kr"]:
 		ui.show_item(n, false)
 	for n in ["vibration_on", "vibration_off", "vib_txt"]:
 		option.show_item(n, false)
@@ -93,6 +93,8 @@ func _on_button(name: String) -> void:
 			Session.to_achievement()
 		"option":
 			_open_option()
+		"guide":
+			Session.to_guide()
 
 
 ## MenuScene::PopupOptionUI: из пары bgm_on/bgm_off (и effect_*) видна кнопка текущего состояния.

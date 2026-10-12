@@ -46,7 +46,7 @@ struct Ani {
     std::string dir;                    // каталог от data/, например "Image/Effect/"
     std::vector<std::string> textures;  // файлы относительно dir
     std::vector<AniMovie> movies;
-    const AniMovie* movie(const std::string& name) const;
+    const AniMovie* movie(const std::string& name) const;  // "#N" — N-й ролик (Ani::GetMovie(int))
 };
 
 bool load_wa2(const std::string& path, Ani& out, std::string& err);
@@ -134,6 +134,8 @@ public:
     const std::string& error() const { return error_; }
 
     std::shared_ptr<const Ani> ani(const std::string& name);  // загружается при первом обращении
+    // Ani::InitAni вне списков ресурсов (картинки обучения Image/Tutorial/imgN.wa2): dir от data/ со слешами.
+    void add_ani(const std::string& name, const std::string& dir, const std::string& file);
     const MoviePlayerDef* player(const std::string& name) const;
     const EffectNodeDef* effect(const std::string& name) const;
     const std::map<std::string, MoviePlayerDef>& players() const { return players_; }
