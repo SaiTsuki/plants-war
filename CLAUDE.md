@@ -10,6 +10,7 @@
   отдельно с godot-cpp `template_release` (`build_rel/`): debug-сборка с release-шаблоном падает (порча кучи). `data*/` в сборку не входят —
   игрок импортирует свой APK при первом запуске. Windows не поддерживается. Лист карты — `assets/worldmap/map_hN.png` из `tools/map_blender.py`
   (`blender -b -P tools/map_blender.py -- --sheet 1 --out assets/worldmap/map_h1.png --scale 4 --samples 128`; готов только лист 1).
+- Готовая папка игры для личного запуска: `tools/make_game_folder.sh "/путь/Games/Plants War"` (exe + `data/` + `data_hd/` + `data_ref/comic/` рядом; `Session.game_dir()`).
 - Ресурсы (один раз): `python3 tools/import_apk.py <APK>` → `data/` (XOR 0x86 .dat → .xml). В git не попадают.
 - Апскейл текстур (по желанию): `python3 tools/upscale.py` → `data_hd/` (realesrgan-ncnn-vulkan ×4, проверка
   каждого результата). `PWModels` берёт HD-картинку с логическим размером оригинала; `PW_NO_HD=1` — без неё.

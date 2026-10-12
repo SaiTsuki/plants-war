@@ -115,15 +115,26 @@ func save_path() -> String:
 	return ProjectSettings.globalize_path(SAVE_PATH)
 
 
-## Ресурсы: рядом с проектом (res://data, разработка) или импортированные из APK в user://data (сборка).
+## Папка собранной игры (рядом с исполняемым файлом); в редакторе — "" (там данные лежат в проекте).
+func game_dir() -> String:
+	return "" if OS.has_feature("editor") else OS.get_executable_path().get_base_dir()
+
+
+## Ресурсы: рядом с проектом (res://data, разработка), рядом с исполняемым файлом (data/, готовая папка игры)
+## или импортированные из APK в user://data (сборка без ресурсов).
 func data_dir() -> String:
 	if DirAccess.dir_exists_absolute(ProjectSettings.globalize_path(DATA_DIR)):
 		return ProjectSettings.globalize_path(DATA_DIR)
+	var g := game_dir()
+	if g != "" and FileAccess.file_exists(g + "/data/Data/unit_list.xml"):
+		return g + "/data"
 	return ProjectSettings.globalize_path(ApkImport.OUT)
 
 
 func has_data() -> bool:
-	return DirAccess.dir_exists_absolute(ProjectSettings.globalize_path(DATA_DIR)) or ApkImport.is_installed()
+	var g := game_dir()
+	return DirAccess.dir_exists_absolute(ProjectSettings.globalize_path(DATA_DIR)) \
+			or (g != "" and FileAccess.file_exists(g + "/data/Data/unit_list.xml")) or ApkImport.is_installed()
 
 
 func start_battle(stage_num: int, diff: int) -> void:

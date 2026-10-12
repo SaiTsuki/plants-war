@@ -5,7 +5,15 @@ extends Control
 ## Картинки — data_ref/comic (tools/comic_pack.py); без них сцена сразу отдаёт меню.
 ## Клик/Enter/Space/→ — дальше, Esc — пропустить.
 
-const COMIC_DIR := "res://data_ref/comic/"
+const COMIC_RES := "res://data_ref/comic/"
+
+
+## Картинки комикса: в проекте или рядом с собранной игрой (data_ref/comic/).
+func _comic_dir() -> String:
+	var g := Session.game_dir()
+	if g != "" and FileAccess.file_exists(g + "/data_ref/comic/layout.json"):
+		return g + "/data_ref/comic/"
+	return COMIC_RES
 const PAPER := Color("262626")  # тёмный фон, как у окон игры (popup_bg)
 const INK := Color("1b1f00")  # внешняя тёмная линия рамки
 const LIME := Color("aabc00")  # кайма окон игры (popup_bg.png)
@@ -42,7 +50,7 @@ var sky_tex: Texture2D
 
 func _ready() -> void:
 	set_anchors_preset(Control.PRESET_FULL_RECT)
-	var f := FileAccess.open(COMIC_DIR + "layout.json", FileAccess.READ)
+	var f := FileAccess.open(_comic_dir() + "layout.json", FileAccess.READ)
 	if f == null:
 		push_warning("Нет data_ref/comic: python3 tools/comic_pack.py")
 		_finish.call_deferred()
@@ -52,16 +60,16 @@ func _ready() -> void:
 		for p in page.panels:
 			if not textures.has(p.tex):
 				textures[p.tex] = ImageTexture.create_from_image(Image.load_from_file(
-					ProjectSettings.globalize_path(COMIC_DIR + p.tex)))
+					ProjectSettings.globalize_path(_comic_dir() + p.tex)))
 	for nm in ["corner_leaf", "corner_vine"]:
-		var path := ProjectSettings.globalize_path(COMIC_DIR + nm + ".png")
+		var path := ProjectSettings.globalize_path(_comic_dir() + nm + ".png")
 		if FileAccess.file_exists(path):
 			var tx := ImageTexture.create_from_image(Image.load_from_file(path))
 			if nm == "corner_leaf":
 				leaf_tex = tx
 			else:
 				vine_tex = tx
-	var sky_path := ProjectSettings.globalize_path(COMIC_DIR + "sky.png")
+	var sky_path := ProjectSettings.globalize_path(_comic_dir() + "sky.png")
 	if FileAccess.file_exists(sky_path):
 		sky_tex = ImageTexture.create_from_image(Image.load_from_file(sky_path))
 	glow_tex = GradientTexture2D.new()
