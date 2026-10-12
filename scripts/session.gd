@@ -127,6 +127,13 @@ func start_battle(stage_num: int, diff: int) -> void:
 	get_tree().change_scene_to_file("res://scenes/battle.tscn")
 
 
+## Комикс-концовка (порт; в оригинале её нет): после первой победы на стадии 100, затем меню.
+func to_ending() -> void:
+	from_map = false
+	infinity = false
+	get_tree().change_scene_to_file("res://scenes/ending.tscn")
+
+
 ## InfinityScene: окно бесконечного режима с лучшим счётом и кнопкой старта.
 func to_infinity() -> void:
 	from_map = false

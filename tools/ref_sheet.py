@@ -22,9 +22,7 @@ for a in sys.argv[1:]:
         keep = a.removeprefix("--keep=").split(",")
 
 removed = 0
-for f in ROOT.glob("*.png"):
-    if f.name == "sheet.png":
-        continue
+for f in list(ROOT.glob("*_front.png")) + list(ROOT.glob("*_three_quarter.png")):  # чужие картинки в data_ref не трогаем
     name = f.stem.replace("_front", "").replace("_three_quarter", "")
     if name not in keep:
         f.unlink()

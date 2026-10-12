@@ -351,6 +351,11 @@ func _show_result(win: bool) -> void:
 
 func _on_result_button(name: String) -> void:
 	_play_sound("interface_button")
+	# Первая победа на стадии 100 (normal): сначала комикс-концовка, затем меню.
+	if (name == "map" or name == "next") and not Session.infinity and Session.stage == 100 \
+			and Session.difficulty == 0 and bool(outcome.get("win", false)) and bool(outcome.get("first_clear", false)):
+		Session.to_ending()
+		return
 	match name:
 		"map":
 			if Session.infinity:

@@ -20,6 +20,8 @@
   Окна информации подготовки — `scripts/info_popups.gd`, 3D-превью героя — `scripts/hero_preview.gd`.
   Биржа листьев (вкладка LEAF) и достижения — `pw::Progress` (`leaf_price`, `add_record`, `check_achievements`). Предметы в бою — `World::use_item`.
   HUD боя: полоса скиллов/предметов и окно прокачки — `scripts/battle_hud.gd`; отладочный текст — F1.
+  Бесконечный режим — `scripts/infinity.gd`, бой `-- --play=0`. Комикс-концовка (порта нет в оригинале) — `scripts/ending.gd`: картинки
+  кладутся в `data_ref/`, `python3 tools/comic_pack.py` режет их в `data_ref/comic/`; пока без них сцена пропускается.
 - Движение: юниты занимают клетки (`Grid::occupy`, область тайлы·2 детальных клеток); дальний путь — по
   препятствиям, ближний (`Grid::local_path`, окно 16×16) — в обход занятых клеток (`World::move_towards`).
 - Бот-герой `core/src/bot.cpp` (`pw::HeroBot`) играет только приказами игрока; в сцене — клавиша A или `-- --auto=1`
