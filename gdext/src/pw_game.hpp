@@ -84,6 +84,12 @@ public:
     String use_item(int item_id);
     double item_cooldown(int item_id) const;
     Dictionary get_item_timers() const;
+    // Достижения: [{id, title, info, done, got, progress, value, reward}], награда "get", новые открытия.
+    Array get_achievements() const;
+    String claim_achievement(int id);
+    PackedInt32Array take_new_achievements();
+    Array get_stats() const;
+    void set_story2_seen() { progress_.story2_seen = true; }  // вкладка MY STATS: [{name, value}]
     // Итог текущего боя кампании (stage — номер стадии): начисления и данные для экрана результатов.
     Dictionary finish_stage(int stage, int difficulty);
 

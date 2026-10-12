@@ -42,6 +42,7 @@ struct StageOutcome {
     bool first_clear = false;
     bool reward_given = false;  // первая победа на стадии и сложности: одна случайная награда миссии
     std::string reward_type;    // gold | leaf | item | sp
+    int bonus_leaf = 0;         // порт: гарантированные листья за первую победу на стадии и сложности
     int reward_item = 0, reward_count = 0;
     int time_s = 0, kills = 0, boss_kills = 0, deaths = 0;
 };
@@ -71,7 +72,8 @@ public:
 
     // Итоги боя кампании: начисления в прогресс и данные для экрана результатов.
     StageOutcome settle(int stage, int difficulty, const Mission& m, bool win, float time_s, int kills,
-                        int boss_kills, int deaths, int hero_level, std::mt19937& rng);
+                        int boss_kills, int deaths, int hero_level, std::mt19937& rng, int towers = 0, int npc_lost = 0,
+                        const GameData* data = nullptr);
 
     // --- Подготовка к бою (SettingScene). Методы возвращают id строки ошибки из string_table, "" — успех. ---
     static constexpr int kTraySize = 6, kStatMax = 10, kStandbyMax = 3;
@@ -105,6 +107,31 @@ public:
     void add_quick(int item_id);    // "add": в первую пустую быструю ячейку, все заняты — ничего
     void remove_quick(int slot);    // "quick1..3": очистить ячейку
 
+    // --- Биржа порта: листья за золото по плавающему курсу (вместо покупки листьев за деньги). ---
+    // Цена листа = kLeafBase · e^(давление / kLeafScale); давление растёт на каждый купленный лист,
+    // падает на проданные (вкладка GOLD) и остывает на kMarketCool за каждый сыгранный бой.
+    // Пачка стоит интеграл цены — купить разом или по листу выходит одинаково.
+    static constexpr float kLeafBase = 80.f, kLeafScale = 400.f, kMarketCool = 0.8f;
+    int leaf_price(int n) const;      // золото за n листьев сейчас
+    float leaf_rate() const;          // золото за лист сейчас (для витрины)
+    // Гарантированные листья за первую победу: 5 + стадия/4, ×1 / ×1.5 / ×2 по сложности.
+    static int first_clear_leaf(int stage, int difficulty);
+
+    // --- Достижения (PlayManager::AddAchievementRecord, Achievement::CheckList, AchievementScene "get"). ---
+    // Счётчики PlayManager+0xf80: 1–13 — типы достижений, 14 смерти героя, 15 разрушенные башни,
+    // 16 убитые звери, 17 погибшие союзники (только статистика).
+    enum Record { RecUnitUnlock = 1, RecHeroUnlock, RecBossKill, RecNormal3Star, RecGold, RecBuyLeaf, RecHpPotion,
+                  RecMpPotion, RecRebirth, RecRecall, RecRegen, RecHardClear, RecHellClear, RecDeath, RecTower,
+                  RecKill, RecNpcLost, kRecords };
+    void add_record(const GameData& d, int rec, int n);  // + проверка достижений (для rec < 14)
+    int achievement_progress(const AchievementData& a) const;
+    // Открыть выполненные (Achievement::CheckList); новые id — в unlocked_new для плашки "Achievement Unlocked".
+    void check_achievements(const GameData& d);
+    // "get": награда открытого и ещё не полученного; "" — получено.
+    std::string claim_achievement(const GameData& d, int id);
+    int normal_3star() const;
+    int total_score() const;  // GetTotalStagePoint: сумма лучших счётов
+
     int normal_clears() const;  // GetNormalClearCount: 50 — открывается второй лист карты
     int clears(int difficulty) const;
     int total_stars() const;
@@ -121,6 +148,11 @@ public:
     std::array<int, kTraySize> tray{};       // PlayManager+0x88: союзники в ячейках, −1 — пусто
     int standby_all = 0;                     // PlayManager+3964: PLANT POINTS на всех стадиях
     int infinity_best = 0;                   // PlayManager+4284
+    float leaf_pressure = 0;
+    bool story2_seen = false;                // PlayManager+4308: сюжетная картинка перед вторым листом показана
+    std::array<int, kRecords> records{};
+    std::map<int, std::pair<bool, bool>> achieved;  // id -> (открыто, награда получена): PlayManager+(id+0x7f8)·2
+    std::vector<int> unlocked_new;                  // открыты, плашка ещё не показана (не сохраняется)                 // биржа: «перегрев» спроса на листья, не меньше 0
 
 private:
     std::array<StageRecord, kStages> stages_;

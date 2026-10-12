@@ -10,12 +10,15 @@
   каждого результата). `PWModels` берёт HD-картинку с логическим размером оригинала; `PW_NO_HD=1` — без неё.
 - `./build.sh` — godot-cpp (сабмодуль), ядро, `bin/libplantswar.so`, прогон боя `./build/pw_tests data stage_001 240`
   и кампании за бота-героя `./build/pw_tests data campaign 1 30` (`PW_TRACE=1` — ход боя раз в 10 с).
-- Главная сцена — карта мира (`scenes/worldmap.tscn`); прогресс — `pw::Progress` (`core/src/progress.cpp`) в `user://save.xml`.
+- Главная сцена — меню (`scenes/menu.tscn`: продолжить/новая игра/достижения, `scenes/achievement.tscn`),
+  дальше карта мира (`scenes/worldmap.tscn`); прогресс — `pw::Progress` (`core/src/progress.cpp`) в `user://save.xml`.
   Бой как с карты, с итогами в сохранение: `-- --play=N[,сложность] [--save=путь]`; `--stage/--auto/--shot` сразу открывают бой
   без сохранения. Снимок карты: `-- --map-shot=out.png [--save=путь]`; подготовки к бою (`scenes/setting.tscn`):
   `-- --setting-shot=out.png` (пишет out_hero.png, out_plants.png, out_item.png, out_shop.png).
   Магазин и инвентарь — `scripts/shop.gd`, `scripts/inventory.gd` (оверлеи, общие для подготовки и боя);
-  в бою окно сразу: `-- --open=inventory|shop|upgrade|pause`. Предметы в бою — `World::use_item`.
+  в бою окно сразу: `-- --open=inventory|shop|upgrade|pause`; экран достижений: `-- --achievement-shot=out.png`.
+  Окна информации подготовки — `scripts/info_popups.gd`, 3D-превью героя — `scripts/hero_preview.gd`.
+  Биржа листьев (вкладка LEAF) и достижения — `pw::Progress` (`leaf_price`, `add_record`, `check_achievements`). Предметы в бою — `World::use_item`.
   HUD боя: полоса скиллов/предметов и окно прокачки — `scripts/battle_hud.gd`; отладочный текст — F1.
 - Движение: юниты занимают клетки (`Grid::occupy`, область тайлы·2 детальных клеток); дальний путь — по
   препятствиям, ближний (`Grid::local_path`, окно 16×16) — в обход занятых клеток (`World::move_towards`).

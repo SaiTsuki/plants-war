@@ -161,7 +161,7 @@ struct ItemData {
 };
 
 // Позиция магазина (shop_list.xml, SHOP_DATA): предмет пачкой, очки sp, золото за листья.
-// Leaf — пачки leaf_shop_global, в оригинале за деньги; в порте листья бесплатны (цена 0).
+// Leaf — биржа порта: лоты листьев за золото по плавающему курсу (Progress::leaf_price).
 enum class ShopKind { Item = 0, Sp = 1, Gold = 2, Leaf = 3 };
 struct ShopEntry {
     ShopKind kind = ShopKind::Item;
@@ -172,6 +172,17 @@ struct ShopEntry {
     int discount = 0;                // [5], %
     bool pay_leaf() const { return item ? item->leaf : leaf; }
     int price() const { return item ? count * item->cost * (100 - discount) / 100 : cost; }
+};
+
+// Достижение (achievement_list.xml; тип — номер счётчика PlayManager+0xf80, Achievement::CheckList).
+// Типы 4/12/13 считаются по стадиям (GetNormal3StarCount/GetHardClearCount/GetHellClearCount).
+struct AchievementData {
+    int id = 0;
+    int type = 0;   // 1 unit_unlock, 2 hero_unlock, 3 boss_kill, 4 normal_3star, 5 gold, 6 buy_leaf, 7 use_hp_potion,
+                    // 8 use_mp_potion, 9 use_rebirth, 10 use_recall, 11 use_regen, 12 hard_clear, 13 hell_clear
+    int value = 0;
+    std::string reward_type;  // item | leaf | gold
+    int reward_id = 0, reward_count = 0;
 };
 
 // Точка стадии на карте мира (worldmap_data): смещение от центра листа по X и сверху по Y, px.
@@ -205,8 +216,9 @@ public:
     bool load_worldmap(std::vector<WorldmapStage>& out) const;
     const PriceList& prices() const { return prices_; }
     const ItemData* item(int id) const;
+    const std::vector<AchievementData>& achievements() const { return achievements_; }
     const std::map<int, ItemData>& items() const { return items_; }
-    // Shop: вкладки ITEM (item_list), GOLD (gold_list), LEAF (leaf_shop_global — бесплатно).
+    // Shop: вкладки ITEM (item_list), GOLD (gold_list), LEAF (биржа: лоты листьев за золото).
     const std::vector<ShopEntry>& shop_items() const { return shop_items_; }
     const std::vector<ShopEntry>& shop_gold() const { return shop_gold_; }
     const std::vector<ShopEntry>& shop_leaf() const { return shop_leaf_; }
@@ -231,6 +243,7 @@ private:
     PriceList prices_;
     std::map<int, ItemData> items_;
     std::vector<ShopEntry> shop_items_, shop_gold_, shop_leaf_;
+    std::vector<AchievementData> achievements_;
 };
 
 }  // namespace pw

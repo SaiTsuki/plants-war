@@ -1,6 +1,7 @@
 extends Control
 ## Магазин (Shop оригинала) поверх подготовки к бою или боя: вкладки ITEM (предметы пачками и очки sp),
-## GOLD (золото за листья) и LEAF — в оригинале листья за деньги, в порте пачки бесплатны.
+## GOLD (золото за листья) и LEAF — в оригинале листья за деньги, в порте биржа: листья за золото
+## по плавающему курсу (растёт от скупки, остывает за бои — pw::Progress::leaf_price).
 ## Правила покупки — в pw::Progress::buy_shop (C++), здесь вид и ввод.
 
 signal closed
@@ -126,11 +127,10 @@ func _refresh() -> void:
 		r.set_icon("icon", "item_icon_ani", str(e.icon))
 		r.set_text("name_txt", str(e.title))
 		r.set_text("comment_txt", str(e.comment))
-		var free := str(e.kind) == "leaf"
-		r.set_text("slot_num", "FREE" if free else str(int(e.price)))
+		r.set_text("slot_num", str(int(e.price)))
 		r.show_item("slot_num2", false)
-		r.show_item("slot_gold", not free and not bool(e.leaf))
-		r.show_item("slot_leaf", not free and bool(e.leaf))
+		r.show_item("slot_gold", not bool(e.leaf))
+		r.show_item("slot_leaf", bool(e.leaf))
 		r.set_text("slot_supply_num", "x%d" % int(e.count) if str(e.kind) in ["item", "sp"] else "")
 		r.show_item("new", bool(e.get("new", false)))
 		r.show_item("select", k == sel)
@@ -175,8 +175,6 @@ func _buy() -> void:
 	var what := "%s x%d" % [str(e.title), int(e.count)] if str(e.kind) in ["item", "sp"] else str(e.title)
 	var text := game.text("shop_buy_item").replace("[a]", what).replace("[b]", str(int(e.price)))
 	text = text.replace("[c]", game.text("leaf" if bool(e.leaf) else "gold"))
-	if str(e.kind) == "leaf":
-		text = game.text("shop_buy_leaf").replace("[a]", what)  # "Purchase\n[[a]]?" — бесплатно
 	var idx := sel
 	_ask(text, func(): _do_buy(idx))
 
@@ -187,6 +185,7 @@ func _do_buy(idx: int) -> void:
 		"":
 			game.save_progress(save_path)
 			bought.emit()
+			list = game.get_shop(tab)  # цены биржи сдвинулись
 			_refresh()
 			_ask(game.text("shop_success"))
 		"no_gold":

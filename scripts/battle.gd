@@ -30,7 +30,8 @@ var _popup_ok := Callable()
 var menu_pause := false  # пауза на время окна предметов/магазина
 var bar: Control  # полоса скиллов и предметов, окно прокачки (scripts/battle_hud.gd)
 var ui_pause: UiView  # окно паузы (pause_ui): RESUME / RESTART / MAP
-var show_debug := false  # F1 — отладочный текст (скиллы, таймеры, стадо)
+var show_debug := false
+var ach_bar: Control  # плашка "Achievement Unlocked" (scripts/achievement_bar.gd)  # F1 — отладочный текст (скиллы, таймеры, стадо)
 var outcome := {}
 var paused := false
 var zoom := 0.22
@@ -134,6 +135,8 @@ func _process(delta: float) -> void:
 	_handle_events()
 	_update_camera(delta)
 	_update_hud()
+	if ach_bar:
+		ach_bar.poll()
 	bars.queue_redraw()
 	elapsed += delta
 	if shot_path != "" and elapsed >= shot_at:
@@ -314,6 +317,11 @@ func _show_result(win: bool) -> void:
 		ui_result.set_text("comment_txt", "%s x%d" % [what, int(outcome.reward_count)])
 	else:
 		ui_result.set_text("comment_txt", game.text("no_reward"))
+	# Порт: гарантированные листья за первую победу на стадии и сложности.
+	var bonus := int(outcome.get("bonus_leaf", 0))
+	if bonus > 0:
+		var t: String = ui_result.by_name["comment_txt"].text
+		ui_result.set_text("comment_txt", "%s\n+%d %s" % [t, bonus, game.text("leaf")])
 	ui_result.set_text("map_txt", "MAP")
 	ui_result.set_text("next_txt", "NEXT")
 
@@ -630,6 +638,9 @@ func _setup_ui() -> void:
 		ui_pause.pressed.connect(_on_pause_button)
 		hud.move_child(ui_pause, -1)
 	hud.move_child(ui_popup, -1)
+	ach_bar = preload("res://scripts/achievement_bar.gd").new()
+	hud.add_child(ach_bar)
+	ach_bar.setup(game, models)
 	# Окна предметов поверх HUD: магазин — над инвентарём.
 	inventory = preload("res://scripts/inventory.gd").new()
 	shop = preload("res://scripts/shop.gd").new()

@@ -43,6 +43,9 @@ var item_ui: UiView
 var item_cells: Array[UiView] = []
 var shop: Control
 var items_info := {}  # id -> каталог предмета
+var _ach_bar: Control
+var info: Control      # окна информации (scripts/info_popups.gd)
+var preview: TextureRect  # 3D-превью героя на шаге HERO (scripts/hero_preview.gd)
 var view_hero := 1
 var info_unit := -1  # союзник, описание которого внизу
 var top: UiView
@@ -96,10 +99,23 @@ func _ready() -> void:
 	points_ui = _make_ui("setting_popup4_ui")
 	popup.visible = false
 	points_ui.visible = false
+	preview = preload("res://scripts/hero_preview.gd").new()
+	add_child(preview)
+	move_child(preview, _layer.get_index())
+	preview.setup(models)
+	info = preload("res://scripts/info_popups.gd").new()
+	add_child(info)
+	info.setup(game, models)
+	info.unlock_unit.connect(func(id: int): _ask_unlock_unit(_npc(id)))
+	info.buy_item.connect(func(_id: int): shop.open("item"))
 	shop = preload("res://scripts/shop.gd").new()
 	add_child(shop)
 	shop.setup(game, models, Session.save_path())
 	shop.bought.connect(_refresh)
+	var ach_bar := preload("res://scripts/achievement_bar.gd").new()
+	add_child(ach_bar)
+	ach_bar.setup(game, models)
+	_ach_bar = ach_bar
 	shop.closed.connect(_refresh)
 	_refresh()
 	view_hero = int(progress.hero)
@@ -109,12 +125,15 @@ func _ready() -> void:
 		if a.begins_with("--setting-shot="):
 			# Снимок обоих шагов: путь_hero.png и путь_plants.png (визуальная проверка).
 			var base := a.trim_prefix("--setting-shot=").trim_suffix(".png")
-			for s in ["hero", "plants", "item", "shop"]:
+			for s in ["hero", "info", "plants", "item", "shop"]:
 				if s == "item":
 					_set_tab("item")
 				elif s == "shop":
-					shop.open("item")
+					shop.open("leaf")
+				elif s == "info":
+					_show_more()
 				else:
+					info.close_all()
 					_set_step(s)
 				await get_tree().create_timer(0.6).timeout
 				await RenderingServer.frame_post_draw
@@ -195,7 +214,7 @@ func _set_step(s: String) -> void:
 	bottom.show_item("next_txt", hero_step)
 	bottom.show_item("start", not hero_step)
 	bottom.show_item("start_txt", not hero_step)
-	bottom.show_item("more", false)
+	bottom.show_item("more", hero_step)
 	bottom.show_item("icon", false)
 	bottom.set_text("back_txt", "BACK")
 	bottom.set_text("next_txt", "OK")
@@ -214,6 +233,8 @@ func _show_tabs() -> void:
 	var plants := not hero_step and tab == "plants"
 	var items := not hero_step and tab == "item"
 	hero_ui.visible = hero_step
+	if preview:
+		preview.visible = hero_step
 	plants_ui.visible = plants
 	item_ui.visible = items
 	for c in item_cells:
@@ -258,6 +279,15 @@ func _update_hero_panel() -> void:
 	var h := _hero(view_hero)
 	if h.is_empty():
 		return
+	# 3D-превью (hero_preview, SettingScene::DrawHero) — в рамке preview раскладки hero.xml.
+	if preview:
+		preview.visible = step == "hero"
+		preview.show_model(str(h.name))
+		var sc := _scale()
+		var sz := Vector2(110, 120)
+		preview.position = _to_screen(Vector2(-58, 14) - sz * 0.5)
+		preview.size = sz * sc
+		preview.modulate = Color(0.35, 0.35, 0.35) if not bool(h.unlocked) else Color.WHITE
 	var unlocked := bool(h.unlocked)
 	hero_ui.set_text("name_txt", str(h.title).strip_edges())
 	hero_ui.set_text("sp_num", str(int(progress.sp)))
@@ -275,7 +305,7 @@ func _update_hero_panel() -> void:
 	hero_ui.show_item("unlock", not unlocked)
 	hero_ui.show_item("unlock_txt", not unlocked)
 	hero_ui.set_text("unlock_txt", "UNLOCK")
-	hero_ui.show_item("info", false)
+	hero_ui.show_item("info", true)
 	# Условия открытия: прохождения normal/hard/hell и цена.
 	var cond := []
 	for d in [["normal", "NORMAL"], ["hard", "HARD"], ["hell", "HELL"]]:
@@ -306,6 +336,8 @@ func _update_plants_panel() -> void:
 func _update_item_panel() -> void:
 	if item_ui == null:
 		return
+	if bottom and step != "hero":
+		bottom.show_item("more", (tab == "plants" and info_unit >= 0) or (tab == "item" and item_sel > 0))
 	var owned: Array = progress.get("items", [])
 	var pages := maxi(1, (owned.size() + ITEM_PAGE - 1) / ITEM_PAGE)
 	item_page = clampi(item_page, 0, pages - 1)
@@ -450,6 +482,9 @@ func _on_button(name: String, ui: UiView) -> void:
 			"close":
 				points_ui.visible = false
 		return
+	if ui == hero_ui and name == "info":
+		_show_more()
+		return
 	if ui == hero_ui:
 		var i := STAT_NAMES.find(name.trim_suffix("_add"))
 		if name.ends_with("_add") and i >= 0:
@@ -488,6 +523,8 @@ func _on_button(name: String, ui: UiView) -> void:
 		_on_item_cell(cell, name)
 		return
 	match name:
+		"more":
+			_show_more()
 		"cart":
 			shop.open("item")
 		"tab_item_off":
@@ -504,6 +541,22 @@ func _on_button(name: String, ui: UiView) -> void:
 				Session.to_worldmap()
 		"start":
 			_try_start()
+
+
+func _ask_unlock_unit(u: Dictionary) -> void:
+	_ask(_price_text("unit_unlock", int(u.cost), bool(u.leaf)), func():
+		_alert(game.unlock_unit(int(u.id)))
+		_save_and_refresh())
+
+
+## Кнопка "more" / "info": окно информации о том, что выбрано на шаге (SettingScene::Popup*Info).
+func _show_more() -> void:
+	if step == "hero":
+		info.show_hero(_hero(view_hero), game.get_hero_stats(view_hero))
+	elif tab == "plants" and info_unit >= 0:
+		info.show_unit(_npc(info_unit))
+	elif tab == "item" and item_sel > 0:
+		info.show_item(items_info.get(item_sel, {}))
 
 
 func _unlock_hero(id: int) -> void:
@@ -544,6 +597,8 @@ func _process(delta: float) -> void:
 	queue_redraw()
 	if _layer:
 		_layer.queue_redraw()
+	if _ach_bar:
+		_ach_bar.poll()
 
 
 func _scale() -> float:
@@ -591,10 +646,7 @@ func _draw_icons() -> void:
 			_draw_slot(p, s, str(h.name), int(h.id) == int(progress.hero), not bool(h.unlocked))
 			if int(h.id) == view_hero:
 				_draw_movie(MAIN, "slot_down", _tick, _to_screen(p), s)
-		# Большая иконка вместо 3D-превью (hero_preview).
-		var h := _hero(view_hero)
-		if not h.is_empty():
-			_draw_movie(ICONS, str(h.name), 0, _to_screen(Vector2(-58, 14)), s * 1.6)
+		pass
 	elif tab == "plants":
 		for i in npcs.size():
 			var u: Dictionary = npcs[i]
@@ -745,9 +797,7 @@ func _tap(l: Vector2) -> void:
 			info_unit = int(u.id)
 			_show_info("%s  (%d)" % [str(u.title).strip_edges(), int(u.unit_point)], str(u.comment))
 			if not bool(u.unlocked):
-				_ask(_price_text("unit_unlock", int(u.cost), bool(u.leaf)), func():
-					_alert(game.unlock_unit(int(u.id)))
-					_save_and_refresh())
+				_ask_unlock_unit(u)
 			else:
 				var err: String = game.equip_unit(int(u.id))
 				if err == "":

@@ -40,6 +40,11 @@ void Progress::reset() {
     tray[0] = 101;  // союзник leafblower открыт с начала — сразу в отряде (свободный параметр)
     standby_all = 0;
     infinity_best = 0;
+    leaf_pressure = 0;
+    story2_seen = false;
+    records.fill(0);
+    achieved.clear();
+    unlocked_new.clear();
     stages_ = {};
     stages_[0].open = true;  // InitData: this[367] = 1
 }
@@ -79,8 +84,21 @@ int Progress::clear_stage(int s, int d, int score, const Mission& m) {
 }
 
 StageOutcome Progress::settle(int s, int d, const Mission& m, bool win, float time_s, int kills, int boss_kills,
-                              int deaths, int hero_level, std::mt19937& rng) {
+                              int deaths, int hero_level, std::mt19937& rng, int towers, int npc_lost,
+                              const GameData* data) {
+    // Счётчики боя: Enemy/Boss/Hero/Tower/Npc::SetStatus(DEAD) и ClearUI/GameoverUI (золото).
+    records[RecKill] += kills;
+    records[RecBossKill] += boss_kills;
+    records[RecDeath] += deaths;
+    records[RecTower] += towers;
+    records[RecNpcLost] += npc_lost;
+    struct Check {
+        Progress* p;
+        const GameData* d;
+        ~Check() { if (d) p->check_achievements(*d); }
+    } check{this, data};
     StageOutcome o;
+    leaf_pressure *= kMarketCool;  // биржа остывает за каждый бой
     o.win = win;
     o.time_s = int(time_s);
     o.kills = kills;
@@ -90,9 +108,14 @@ StageOutcome Progress::settle(int s, int d, const Mission& m, bool win, float ti
         // GameoverUI: доля награды стадии по уровню героя (%) + 10 за босса.
         o.gold = stage_gold(s, d) * hero_level / 100 + boss_kills * 10;
         gold += o.gold;
+        records[RecGold] += o.gold;
         return o;
     }
     o.first_clear = record(s).best[d] == 0;
+    if (o.first_clear) {
+        o.bonus_leaf = first_clear_leaf(s, d);
+        leaf += o.bonus_leaf;
+    }
     if (o.first_clear && !m.rewards.empty()) {
         // ClearUI::Initialize: одна награда, выбор по весам rand (0 — вес 1), количество равномерно
         // в [start_count, end_count]. Повторная победа — "no_reward".
@@ -119,6 +142,7 @@ StageOutcome Progress::settle(int s, int d, const Mission& m, bool win, float ti
     }
     o.gold = stage_gold(s, d) + boss_kills * 10;
     gold += o.gold;
+    records[RecGold] += o.gold;
     o.score = stage_score(o.time_s, boss_kills, deaths);
     o.stars = clear_stage(s, d, o.score, m);
     // После победы карта мира встаёт на следующую стадию, normal.
@@ -157,6 +181,16 @@ bool Progress::save(const std::string& path) const {
     root.append_child("units").text() = join(units).c_str();
     p.append_attribute("unit_slots") = unit_slots;
     p.append_attribute("standby_all") = standby_all;
+    p.append_attribute("leaf_pressure") = leaf_pressure;
+    p.append_attribute("story2_seen") = story2_seen;
+    root.append_child("records").text() = join({records.begin(), records.end()}).c_str();
+    auto ach = root.append_child("achievements");
+    for (auto& [id, st] : achieved) {
+        if (!st.first) continue;
+        auto e = ach.append_child("achievement");
+        e.append_attribute("id") = id;
+        e.append_attribute("got") = st.second;
+    }
     root.append_child("tray").text() = join({tray.begin(), tray.end()}).c_str();
     auto hs = root.append_child("hero_stats");
     for (auto& [id, st] : hero_stats) {
@@ -216,6 +250,12 @@ bool Progress::load(const std::string& path) {
     if (auto v = split(root.child_value("units")); !v.empty()) units = v;
     unit_slots = std::clamp(p.attribute("unit_slots").as_int(3), 3, kTraySize);
     standby_all = std::clamp(p.attribute("standby_all").as_int(), 0, kStandbyMax);
+    leaf_pressure = std::max(0.f, p.attribute("leaf_pressure").as_float());
+    story2_seen = p.attribute("story2_seen").as_bool();
+    if (auto r = split(root.child_value("records")); !r.empty())
+        for (size_t i = 0; i < r.size() && i < records.size(); ++i) records[i] = r[i];
+    for (auto e : root.child("achievements").children("achievement"))
+        achieved[e.attribute("id").as_int()] = {true, e.attribute("got").as_bool()};
     if (auto t = split(root.child_value("tray")); !t.empty()) {
         tray.fill(-1);
         for (size_t i = 0; i < t.size() && i < tray.size(); ++i) tray[i] = t[i];
@@ -259,6 +299,69 @@ bool Progress::pay(bool leaf_currency, int price, std::string& err) {
     return true;
 }
 
+void Progress::add_record(const GameData& d, int rec, int n) {
+    if (rec <= 0 || rec >= kRecords) return;
+    records[rec] += n;
+    if (rec < 14) check_achievements(d);
+}
+
+int Progress::normal_3star() const {
+    int n = 0;
+    for (auto& r : stages_) n += r.grade[0] >= 3;
+    return n;
+}
+
+int Progress::total_score() const {
+    int n = 0;
+    for (auto& r : stages_)
+        for (int b : r.best) n += b;
+    return n;
+}
+
+int Progress::achievement_progress(const AchievementData& a) const {
+    switch (a.type) {
+    case RecNormal3Star: return normal_3star();
+    case RecHardClear: return clears(1);
+    case RecHellClear: return clears(2);
+    default: return a.type > 0 && a.type < kRecords ? records[a.type] : 0;
+    }
+}
+
+void Progress::check_achievements(const GameData& d) {
+    for (auto& a : d.achievements()) {
+        auto& st = achieved[a.id];
+        if (st.first || achievement_progress(a) < a.value) continue;
+        st = {true, false};
+        unlocked_new.push_back(a.id);
+    }
+}
+
+std::string Progress::claim_achievement(const GameData& d, int id) {
+    auto it = achieved.find(id);
+    if (it == achieved.end() || !it->second.first || it->second.second) return "error_condition";
+    for (auto& a : d.achievements())
+        if (a.id == id) {
+            if (a.reward_type == "gold") gold += a.reward_count;
+            else if (a.reward_type == "leaf") leaf += a.reward_count;
+            else add_item(a.reward_id, a.reward_count);
+            it->second.second = true;
+            return "";
+        }
+    return "error_condition";
+}
+
+int Progress::leaf_price(int n) const {
+    double a = std::exp(double(leaf_pressure) / kLeafScale), b = std::exp(double(leaf_pressure + n) / kLeafScale);
+    return int(std::ceil(double(kLeafBase) * kLeafScale * (b - a)));
+}
+
+float Progress::leaf_rate() const { return kLeafBase * std::exp(leaf_pressure / kLeafScale); }
+
+int Progress::first_clear_leaf(int s, int d) {
+    int base = 5 + s / 4;
+    return d == 2 ? base * 2 : d == 1 ? base * 3 / 2 : base;
+}
+
 int Progress::item_count(int id) const {
     for (auto& o : items)
         if (o.id == id) return o.count;
@@ -289,10 +392,21 @@ std::string Progress::buy_shop(const ShopEntry& e) {
     if (e.kind == ShopKind::Item && (!e.item || (!item_count(e.item->id) && int(items.size()) >= kInventoryMax)))
         return "inven_full";
     std::string err;
+    if (e.kind == ShopKind::Leaf) {
+        // Биржа: листья за золото по текущему курсу, спрос поднимает курс.
+        if (!pay(false, leaf_price(e.count), err)) return err;
+        leaf += e.count;
+        leaf_pressure += float(e.count);
+        ++records[RecBuyLeaf];  // Shop::PurchaseSuccess: AddAchievementRecord(6, 1); проверка — у вызывающего
+        return "";
+    }
     if (!pay(e.pay_leaf(), e.price(), err)) return err;
     if (e.kind == ShopKind::Sp) sp += e.count;
-    else if (e.kind == ShopKind::Gold) gold += e.count;
-    else if (e.kind == ShopKind::Leaf) leaf += e.count;
+    else if (e.kind == ShopKind::Gold) {
+        gold += e.count;
+        // Продажа листьев за золото сбивает перегрев биржи.
+        leaf_pressure = std::max(0.f, leaf_pressure - float(e.price()));
+    }
     else add_item(e.item->id, e.count);
     return "";
 }
@@ -320,6 +434,7 @@ std::string Progress::unlock_hero(const GameData& d, int id) {
     std::string err;
     if (!pay(u->leaf, u->cost, err)) return err;
     heroes.push_back(id);
+    add_record(d, RecHeroUnlock, 1);  // SettingScene: AddAchievementRecord(2, 1)
     return "";
 }
 
@@ -350,6 +465,7 @@ std::string Progress::unlock_unit(const GameData& d, int id) {
     std::string err;
     if (!pay(u->leaf, u->cost, err)) return err;
     units.push_back(id);
+    add_record(d, RecUnitUnlock, 1);  // AddAchievementRecord(1, 1)
     return "";
 }
 

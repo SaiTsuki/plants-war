@@ -1138,6 +1138,8 @@ void World::kill(Unit& u, Unit* killer) {
     u.skill_phase = SkillPhase::None;
     push(Event::Death, u.id, 0, u.x, u.y);
     unanchor(u);  // MoveableUnit::SetStatus(DEAD): ReleaseDetailMap
+    if (u.kind == Kind::Tower && u.side == Side::Enemy) ++towers_destroyed_;
+    if (u.kind == Kind::Npc) ++npc_lost_;
     u.stepping = false;
     if (u.kind == Kind::Tower || u.kind == Kind::Holy) grid_.block_tiles(int(u.x / map_.tile_w - u.tiles_w * 0.5f),
                                                                          int(u.y / map_.tile_h - u.tiles_h * 0.5f),

@@ -32,6 +32,8 @@ var _dragging := false
 var _from_top := false  # кнопки next/back есть в обеих раскладках: верхняя листает карту
 var top: UiView
 var bottom: UiView
+var story_layer: Control
+var story_tick := -1  # WorldmapScene::NextMap2: сюжетная картинка story_2_image; < 0 — не показывается
 
 
 func _ready() -> void:
@@ -168,14 +170,26 @@ func _on_button(name: String) -> void:
 			_set_stage(stage, 2)
 		"next":
 			if _from_top:
-				_set_map(2)
+				_next_map2()
 			else:
 				_start()
 		"back":
 			if _from_top:
 				_set_map(1)
 			else:
-				get_tree().quit()
+				Session.to_menu()  # WorldmapScene "back" — в главное меню
+
+
+## WorldmapScene::NextMap2: в первый раз — картинка второй области (story_2_image, SetImageViewMode),
+## касание — дальше; потом лист 2 со стадии 51.
+func _next_map2() -> void:
+	if not bool(progress.get("story2_seen", false)):
+		game.set_story2_seen()
+		game.save_progress(Session.save_path())
+		progress = game.get_progress()
+		story_tick = 0
+		return
+	_set_map(2)
 
 
 func _start() -> void:
@@ -188,7 +202,19 @@ func _process(delta: float) -> void:
 	while _acc >= TICK_MS:
 		_acc -= TICK_MS
 		tick += 1
+		if story_tick >= 0:
+			story_tick += 1
 	queue_redraw()
+	if story_layer == null and models:
+		story_layer = Control.new()
+		story_layer.set_anchors_preset(Control.PRESET_FULL_RECT)
+		story_layer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		story_layer.draw.connect(func(): _draw_story(story_layer))
+		add_child(story_layer)
+	if story_layer:
+		story_layer.visible = story_tick >= 0
+		if story_layer.visible:
+			story_layer.queue_redraw()
 
 
 # --- экран 320×480 ---
@@ -226,6 +252,24 @@ func _draw() -> void:
 ## Значок стадии (worldmap_stage.xml, состояние — WorldmapScene::LoadWorldmapData):
 ## закрыта — замок; открыта, но normal не пройден — "now"; пройдена — "clear" и медаль:
 ## бронза — normal, серебро — normal на 3 звезды и пройден hard, золото — hard на 3 и пройден hell.
+
+## Сюжетная картинка поверх карты: ролик area2_1 из story_2_ani по центру, масштаб по высоте.
+func _draw_story(c: Control) -> void:
+	c.draw_rect(Rect2(Vector2.ZERO, c.size), Color.BLACK)
+	var info: Dictionary = models.ani_movie_info("story_2_ani", "area2_1")
+	if info.is_empty():
+		return
+	var tex: Array = info.textures
+	var n := maxi(1, int(info.length))
+	var s := _scale()
+	var f: PackedFloat32Array = models.ani_movie_frame("story_2_ani", "area2_1", mini(story_tick, n - 1))
+	for k0 in f.size() / 7:
+		var k := k0 * 7
+		var tx: Texture2D = tex[int(f[k])]
+		c.draw_set_transform(c.size * 0.5 + Vector2(f[k + 1], f[k + 2]) * s, deg_to_rad(f[k + 5]), Vector2(f[k + 3], f[k + 4]) * s)
+		c.draw_texture(tx, -tx.get_size() * 0.5, Color(1, 1, 1, clampf(f[k + 6], 0, 1)))
+	c.draw_set_transform(Vector2.ZERO)
+
 func _draw_stage(num: int, at: Vector2, s: float, clip: Rect2) -> void:
 	var rec := _record(num)
 	if rec.is_empty():
@@ -278,6 +322,12 @@ func _draw_movie(movie: String, t: int, origin: Vector2, s: float, repeat: bool,
 
 
 func _gui_input(event: InputEvent) -> void:
+	if story_tick >= 0:
+		if event is InputEventMouseButton and event.pressed:
+			story_tick = -1
+			stage = SHEET + 1
+			_set_map(2)
+		return
 	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
 		if event.pressed:
 			_from_top = false
@@ -315,7 +365,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_ENTER, KEY_KP_ENTER:
 				_start()
 			KEY_ESCAPE:
-				get_tree().quit()
+				Session.to_menu()
 			KEY_1, KEY_2, KEY_3:
 				_set_stage(stage, event.keycode - KEY_1)
 

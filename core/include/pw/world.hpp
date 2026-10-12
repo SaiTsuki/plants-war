@@ -230,6 +230,8 @@ public:
     int wave() const { return wave_level_; }  // число "стад" с начала боя
     int kills() const { return kills_; }
     int hero_deaths() const { return hero_deaths_; }  // PlayManager+0x1c (Hero::SetStatus DEAD)
+    int towers_destroyed() const { return towers_destroyed_; }  // Tower::SetStatus(DEAD): счётчик 15
+    int npc_lost() const { return npc_lost_; }                   // Npc::SetStatus(DEAD): счётчик 17
     int hero_exp() const { return hero_exp_; }
     int hero_exp_next() const;
     float hero_respawn() const { return hero_respawn_; }
@@ -344,6 +346,7 @@ private:
     int skill_points_ = 0;  // PlayManager+0x28
     float hero_respawn_ = 0;
     int hero_deaths_ = 0;
+    int towers_destroyed_ = 0, npc_lost_ = 0;
     float holy_pulse_t_ = 0;  // HolyObject+0x138
     ItemTimers item_t_;
     std::map<int, float> item_cd_;

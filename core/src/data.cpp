@@ -100,13 +100,29 @@ bool GameData::load(const std::string& root) {
     };
     shop("item_list", shop_items_);
     shop("gold_list", shop_gold_);
-    // Листья — внутриигровая бесплатная валюта порта: пачки глобальной версии, цена 0.
-    for (auto e : doc.child("shop_table").child("leaf_shop_global").children("item")) {
-        ShopEntry s;
-        s.kind = ShopKind::Leaf;
-        s.count = e.attribute("leaf").as_int();
-        s.leaf = true;
-        shop_leaf_.push_back(s);
+    // Вкладка LEAF — биржа порта: лоты листьев за золото, цена плавающая (Progress::leaf_price).
+    // Размеры лотов — первые пачки leaf_shop_global (в оригинале — за деньги) и 10 для мелкой покупки.
+    for (int n : {10}) shop_leaf_.push_back({ShopKind::Leaf, nullptr, n, false, 0, 0});
+    for (auto e : doc.child("shop_table").child("leaf_shop_global").children("item"))
+        if (int n = e.attribute("leaf").as_int(); n <= 500) shop_leaf_.push_back({ShopKind::Leaf, nullptr, n, false, 0, 0});
+
+    if (!open(doc, root + "/Data/achievement_list.xml", error_)) return false;
+    {
+        static const char* types[] = {"", "unit_unlock", "hero_unlock", "boss_kill", "normal_3star", "gold", "buy_leaf",
+                                      "use_hp_potion", "use_mp_potion", "use_rebirth", "use_recall", "use_regen",
+                                      "hard_clear", "hell_clear"};
+        for (auto e : doc.child("achievement_table").children("achievement")) {
+            AchievementData a;
+            a.id = e.attribute("id").as_int();
+            std::string t = e.attribute("type").as_string();
+            for (int i = 1; i < 14; ++i)
+                if (t == types[i]) a.type = i;
+            a.value = e.attribute("value").as_int();
+            a.reward_type = e.attribute("reward_type").as_string();
+            a.reward_id = e.attribute("reward_id").as_int();
+            a.reward_count = e.attribute("reward_count").as_int();
+            achievements_.push_back(a);
+        }
     }
 
     if (!open(doc, root + "/Data/tower_list.xml", error_)) return false;

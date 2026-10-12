@@ -37,6 +37,16 @@ func to_setting(stage_num: int, diff: int) -> void:
 	get_tree().change_scene_to_file("res://scenes/setting.tscn")
 
 
+func to_menu() -> void:
+	from_map = false
+	get_tree().change_scene_to_file("res://scenes/menu.tscn")
+
+
+func to_achievement() -> void:
+	from_map = false
+	get_tree().change_scene_to_file("res://scenes/achievement.tscn")
+
+
 func to_worldmap() -> void:
 	from_map = false
 	get_tree().change_scene_to_file("res://scenes/worldmap.tscn")

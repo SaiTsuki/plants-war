@@ -705,9 +705,24 @@ static void progress_scenarios(const pw::GameData& data) {
         q.leaf = 150;
         CHECK(q.buy_shop(shop.back()) == "" && q.sp == 5 && q.leaf == 50);
         CHECK(q.buy_shop(data.shop_gold()[0]) == "" && q.gold == 3250 && q.leaf == 10);
-        // Листья бесплатны: пачки leaf_shop_global за 0.
-        CHECK(data.shop_leaf().size() == 6 && data.shop_leaf()[5].count == 3000 && data.shop_leaf()[5].price() == 0);
-        CHECK(q.buy_shop(data.shop_leaf()[0]) == "" && q.leaf == 50);
+        // Биржа: 10 листьев по 80 — около 802 золота; спрос поднимает курс, продажа листьев и бои его сбивают.
+        auto& lots = data.shop_leaf();
+        CHECK(lots.size() == 5 && lots[0].count == 10 && lots[4].count == 500);
+        int p10 = q.leaf_price(10), g0 = q.gold;
+        CHECK(p10 >= 800 && p10 <= 815 && q.buy_shop(lots[0]) == "" && q.leaf == 20 && q.gold == g0 - p10);
+        CHECK(q.leaf_price(10) > p10 && q.leaf_rate() > pw::Progress::kLeafBase);
+        // Разом или по частям — одинаково (интеграл цены).
+        pw::Progress m1, m2;
+        m1.gold = m2.gold = 1000000;
+        m1.buy_shop(lots[2]);  // 130
+        for (int i = 0; i < 13; ++i) m2.buy_shop(lots[0]);
+        CHECK(std::abs(m1.gold - m2.gold) <= 13 && m1.leaf == m2.leaf);
+        float hot = m1.leaf_pressure;
+        m1.leaf += 40;
+        m1.buy_shop(data.shop_gold()[0]);  // продать 40 листьев
+        CHECK(m1.leaf_pressure == hot - 40.f);
+        CHECK(pw::Progress::first_clear_leaf(1, 0) == 5 && pw::Progress::first_clear_leaf(100, 2) == 60);
+        q.leaf = 50;
         for (int id = 100; q.items.size() < 24; ++id) q.add_item(id, 1);
         CHECK(q.buy_shop(shop[2]) == "inven_full" && q.buy_shop(shop[0]) == "" && q.item_count(1) == 2);
         // Расход: на нуле вид уходит из списка, порядок остальных сохраняется.
@@ -724,9 +739,36 @@ static void progress_scenarios(const pw::GameData& data) {
         std::string path3 = (std::filesystem::temp_directory_path() / "pw_progress_test3.xml").string();
         CHECK(q.save(path3));
         pw::Progress r3;
-        CHECK(r3.load(path3) && r3.quick == q.quick && r3.items.size() == q.items.size() && r3.leaf == 50 &&
+        CHECK(r3.load(path3) && r3.quick == q.quick && r3.items.size() == q.items.size() && r3.leaf == 50 && r3.leaf_pressure == q.leaf_pressure &&
               r3.items[1].id == 101 && r3.item_count(1) == 1 && r3.sp == 5);
         std::filesystem::remove(path3);
+    }
+
+    // Достижения (AddAchievementRecord, Achievement::CheckList, AchievementScene "get").
+    {
+        CHECK(data.achievements().size() == 24 && data.achievements()[0].type == 1 && data.achievements()[23].type == 13);
+        pw::Progress q;
+        q.gold = 100000;
+        CHECK(q.unlock_unit(data, 102) == "" && q.achieved[1].first && !q.achieved[1].second);
+        CHECK(q.unlocked_new == std::vector<int>{1});
+        CHECK(q.claim_achievement(data, 1) == "" && q.item_count(1) == 5 && q.claim_achievement(data, 1) != "");
+        CHECK(q.claim_achievement(data, 2) != "");  // ещё не открыто
+        pw::StageData sd5;
+        data.load_stage("stage_005", sd5);
+        std::mt19937 rng(3);
+        auto o = q.settle(5, 0, sd5.missions[0], true, 60, 10, 1, 2, 5, rng, 1, 3, &data);
+        CHECK(o.bonus_leaf == pw::Progress::first_clear_leaf(5, 0));
+        CHECK(q.records[pw::Progress::RecBossKill] == 1 && q.records[pw::Progress::RecDeath] == 2 &&
+              q.records[pw::Progress::RecTower] == 1 && q.records[pw::Progress::RecNpcLost] == 3 &&
+              q.records[pw::Progress::RecKill] == 10 && q.achieved[5].first);
+        q.add_record(data, pw::Progress::RecGold, 1000);
+        CHECK(q.achieved[12].first && q.claim_achievement(data, 5) == "");  // 10 листьев
+        std::string path4 = (std::filesystem::temp_directory_path() / "pw_progress_test4.xml").string();
+        CHECK(q.save(path4));
+        pw::Progress r4;
+        CHECK(r4.load(path4) && r4.records == q.records && r4.achieved[5].second && r4.achieved[12].first &&
+              !r4.achieved[12].second && r4.unlocked_new.empty());
+        std::filesystem::remove(path4);
     }
 
     std::vector<pw::WorldmapStage> wm;

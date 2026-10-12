@@ -1,4 +1,5 @@
 #include "pw_game.hpp"
+#include <cmath>
 
 #include <algorithm>
 #include <cstdio>
@@ -368,6 +369,7 @@ Dictionary PWGame::get_progress() const {
     }
     d["items"] = items;
     d["quick"] = Array::make(p.quick[0], p.quick[1], p.quick[2]);
+    d["story2_seen"] = p.story2_seen;
     d["unit_slots"] = p.unit_slots;
     Array tray;
     for (int id : p.tray) tray.push_back(id);
@@ -438,6 +440,23 @@ Array PWGame::get_catalog(const String& type) const {
         d["hp"] = u->hp;
         d["mp"] = u->mp;
         d["unlocked"] = t == "player" ? progress_.hero_unlocked(u->id) : progress_.unit_unlocked(u->id);
+        // PopupHeroInfo/PopupUnitInfo: описание unit_info_N; у героя — 4 скилла (hero_skill_list).
+        d["info"] = gstr(data_.text("unit_info_" + std::to_string(u->id)));
+        if (t == "player") {
+            Array skills;
+            for (int sid : data_.hero_skills(u->id)) {
+                const pw::SkillData* k = data_.skill(sid);
+                if (!k) continue;
+                Dictionary e;
+                e["id"] = sid;
+                e["icon"] = gstr(k->name);
+                e["title"] = gstr(data_.text("skill_name_" + std::to_string(sid)));
+                e["info"] = gstr(data_.text("skill_info_" + std::to_string(sid)));
+                e["active"] = k->active;
+                skills.push_back(e);
+            }
+            d["skills"] = skills;
+        }
         out.push_back(d);
     }
     return out;
@@ -502,7 +521,7 @@ Array PWGame::get_shop(const String& tab) const {
         d["item"] = e.item ? e.item->id : 0;
         d["count"] = e.count;
         d["leaf"] = e.pay_leaf();
-        d["price"] = e.price();
+        d["price"] = e.kind == pw::ShopKind::Leaf ? progress_.leaf_price(e.count) : e.price();
         d["discount"] = e.discount;
         // Shop::SetTab: имя/описание предмета (item_name_N/item_info_N + скидка), sp — shop_sp,
         // золото — "N Gold" и shop_gold.
@@ -524,9 +543,15 @@ Array PWGame::get_shop(const String& tab) const {
             d["new"] = false;
         } else if (e.kind == pw::ShopKind::Leaf) {
             std::string what = std::to_string(e.count) + " " + data_.text("leaf");
+            // Биржа: текущий курс и его отклонение от базового.
+            float rate = progress_.leaf_rate();
+            int over = int(std::lround((rate / pw::Progress::kLeafBase - 1.f) * 100.f));
+            char buf[96];
+            std::snprintf(buf, sizeof buf, "Exchange: 1 Leaf = %d Gold%s", int(std::lround(rate)),
+                          over > 0 ? (" (+" + std::to_string(over) + "%)").c_str() : "");
             d["icon"] = "leaf";
             d["title"] = gstr(what);
-            d["comment"] = "Free";
+            d["comment"] = gstr(buf);
             d["new"] = false;
         } else {
             std::string what = std::to_string(e.count) + " " + data_.text("gold");
@@ -545,7 +570,9 @@ Array PWGame::get_shop(const String& tab) const {
 String PWGame::buy_shop(const String& tab, int index) {
     auto* list = shop_tab(data_, tab);
     if (!list || index < 0 || index >= int(list->size())) return "shop_select_item";
-    return gstr(progress_.buy_shop((*list)[index]));
+    std::string err = progress_.buy_shop((*list)[index]);
+    progress_.check_achievements(data_);
+    return gstr(err);
 }
 
 void PWGame::add_quick(int item_id) { progress_.add_quick(item_id); }
@@ -555,7 +582,14 @@ String PWGame::use_item(int item_id) {
     const pw::ItemData* it = data_.item(item_id);
     if (!world_ || !it) return "error_use_item";
     std::string err = world_->use_item(*it, progress_.item_count(item_id));
-    if (err.empty()) progress_.consume_item(item_id);
+    if (err.empty()) {
+        progress_.consume_item(item_id);
+        // Inventory::UseItem: AddAchievementRecord 7 (HP), 8 (MP), 9 (свиток), 10 (отзыв), 11 (подкрепление).
+        int rec = it->type == pw::ItemType::HpPotion ? 7 : it->type == pw::ItemType::MpPotion ? 8
+                : it->type == pw::ItemType::RegenHero ? 9 : it->type == pw::ItemType::Recall ? 10
+                : it->type == pw::ItemType::RegenNpc ? 11 : 0;
+        if (rec) progress_.add_record(data_, rec, 1);
+    }
     return gstr(err);
 }
 
@@ -575,6 +609,57 @@ Dictionary PWGame::get_item_timers() const {
     return d;
 }
 
+Array PWGame::get_achievements() const {
+    Array out;
+    for (auto& a : data_.achievements()) {
+        Dictionary d;
+        d["id"] = a.id;
+        d["title"] = gstr(data_.text("ach_" + std::to_string(a.id)));
+        d["info"] = gstr(data_.text("ach_info_" + std::to_string(a.id)));
+        auto it = progress_.achieved.find(a.id);
+        d["done"] = it != progress_.achieved.end() && it->second.first;
+        d["got"] = it != progress_.achieved.end() && it->second.second;
+        d["progress"] = progress_.achievement_progress(a);
+        d["value"] = a.value;
+        std::string what = a.reward_type == "item" ? data_.text("item_name_" + std::to_string(a.reward_id))
+                         : data_.text(a.reward_type);
+        d["reward"] = gstr(what + " x" + std::to_string(a.reward_count));
+        out.push_back(d);
+    }
+    return out;
+}
+
+String PWGame::claim_achievement(int id) { return gstr(progress_.claim_achievement(data_, id)); }
+
+PackedInt32Array PWGame::take_new_achievements() {
+    PackedInt32Array out;
+    for (int id : progress_.unlocked_new) out.push_back(id);
+    progress_.unlocked_new.clear();
+    return out;
+}
+
+Array PWGame::get_stats() const {
+    // AchievementScene: Total Gold, Total Stars, Clear Score, Beast Hero Kills, Hero Deaths,
+    // Beast Hero Kills Ratio (убийства / смерти), Beast Unit Kills, Towers Destroyed.
+    using P = pw::Progress;
+    auto& r = progress_.records;
+    char kpd[32];
+    std::snprintf(kpd, sizeof kpd, "%.2f", r[P::RecDeath] ? double(r[P::RecBossKill]) / r[P::RecDeath] : double(r[P::RecBossKill]));
+    std::pair<const char*, std::string> rows[] = {
+        {"stats_gold", std::to_string(r[P::RecGold])}, {"stats_star", std::to_string(progress_.total_stars())},
+        {"stats_clear", std::to_string(progress_.total_score())}, {"stats_bosskill", std::to_string(r[P::RecBossKill])},
+        {"stats_death", std::to_string(r[P::RecDeath])}, {"stats_kpd", kpd},
+        {"stats_unitkill", std::to_string(r[P::RecKill])}, {"stats_tower", std::to_string(r[P::RecTower])}};
+    Array out;
+    for (auto& [k, v] : rows) {
+        Dictionary d;
+        d["name"] = gstr(data_.text(k));
+        d["value"] = gstr(v);
+        out.push_back(d);
+    }
+    return out;
+}
+
 Dictionary PWGame::finish_stage(int stage, int difficulty) {
     Dictionary d;
     if (!world_ || world_->result() == 0 || stage < 1 || stage > pw::Progress::kStages) return d;
@@ -583,7 +668,7 @@ Dictionary PWGame::finish_stage(int stage, int difficulty) {
     const pw::Unit* h = world_->unit(world_->hero_id());
     pw::StageOutcome o = progress_.settle(stage, difficulty, ms[difficulty], world_->result() > 0, world_->time(),
                                           world_->kills(), world_->boss_kills(), world_->hero_deaths(),
-                                          h ? h->level : 1, rng_);
+                                          h ? h->level : 1, rng_, world_->towers_destroyed(), world_->npc_lost(), &data_);
     d["win"] = o.win;
     d["score"] = o.score;
     d["stars"] = o.stars;
@@ -592,6 +677,7 @@ Dictionary PWGame::finish_stage(int stage, int difficulty) {
     d["reward_given"] = o.reward_given;
     d["reward_type"] = gstr(o.reward_type);
     d["reward_item"] = o.reward_item;
+    d["bonus_leaf"] = o.bonus_leaf;
     d["reward_count"] = o.reward_count;
     d["time"] = o.time_s;
     d["kills"] = o.kills;
@@ -644,6 +730,11 @@ void PWGame::_bind_methods() {
     ClassDB::bind_method(D_METHOD("buy_standby", "all_stages"), &PWGame::buy_standby);
     ClassDB::bind_method(D_METHOD("check_start"), &PWGame::check_start);
     ClassDB::bind_method(D_METHOD("get_items"), &PWGame::get_items);
+    ClassDB::bind_method(D_METHOD("get_achievements"), &PWGame::get_achievements);
+    ClassDB::bind_method(D_METHOD("claim_achievement", "id"), &PWGame::claim_achievement);
+    ClassDB::bind_method(D_METHOD("take_new_achievements"), &PWGame::take_new_achievements);
+    ClassDB::bind_method(D_METHOD("get_stats"), &PWGame::get_stats);
+    ClassDB::bind_method(D_METHOD("set_story2_seen"), &PWGame::set_story2_seen);
     ClassDB::bind_method(D_METHOD("get_shop", "tab"), &PWGame::get_shop);
     ClassDB::bind_method(D_METHOD("buy_shop", "tab", "index"), &PWGame::buy_shop);
     ClassDB::bind_method(D_METHOD("add_quick", "item_id"), &PWGame::add_quick);
