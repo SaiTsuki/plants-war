@@ -9,7 +9,7 @@ data_ref/comic/layout.json (страницы, многоугольники па�
 import json
 from pathlib import Path
 
-from PIL import Image
+from PIL import Image, ImageDraw, ImageFilter
 
 ROOT = Path(__file__).resolve().parent.parent / "data_ref"
 OUT = ROOT / "comic"
@@ -22,13 +22,15 @@ NAMES = [
     "The Last Green Place", "A Tiny Seep in the Quarry", "Standoff Across the Dark Chasm",
     "Leaf heroes hold the quarry line", "A Thirsty Firegnome Meets Leafy", "Wary Leafy Offers Water to Miner",
     "Silent Lion Approaches Leafy’s Water", "Shared water on the quarry edge", "Gnomes Channel Water to New Growth",
-    "Bat beneath a brightening star", "A White Craft Among the Trees",
+    "Starry lakeside with sleepy creatures", "A White Craft Among the Trees",
 ]
 # Центр окна кадра (доли исходника) и допустимая полоса по x — чтобы в панель попало главное.
 FOCUS = {1: (0.0, 0.55), 2: (0.5, 0.57), 3: (0.5, 0.42), 4: (0.5, 0.5), 5: (0.5, 0.55), 6: (0.55, 0.52),
          7: (0.5, 0.6), 8: (0.5, 0.58), 9: (0.5, 0.62), 10: (0.5, 0.5), 11: (0.5, 0.5)}
-# Куда в кадре смотрит камера (доли исходника): корабль в кадре 11 (камера медленно наезжает на него).
-FOCUS_SRC = {11: (0.76, 0.56)}
+# Точка в кадре (доли исходника): звезда в кадре 10, корабль в кадре 11 (камера медленно наезжает на него).
+STAR_SRC = (1060, 125)  # нарисованная звезда в кадре 10 (пиксели исходника): замазывается, в сцене рисуется программно
+SKY_FILE = ROOT / "Без имени.png"  # пустое небо для врезок «ночей» (звёзды и росчерк рисует сцена)
+FOCUS_SRC = {10: (STAR_SRC[0] / 1536, STAR_SRC[1] / 1024), 11: (0.76, 0.56)}
 
 layout = {"w": W, "h": H, "pages": []}
 jobs = []  # (файл, кадр, bbox, прямой прямоугольник исходника или None)
@@ -101,8 +103,20 @@ layout["pages"].append({"kind": "ship", "panels": [
     panel(11, [(M + 44, M), (W - M, M), (W - M - 44, H - M), (M, H - M)], role="ship")]})
 
 
+def erase_star(im):
+    """Замазывает нарисованную звезду кадра 10 кусочком неба справа от неё (звезда анимируется программно)."""
+    cx, cy = STAR_SRC
+    r = 34
+    patch = im.crop((cx + 70 - r, cy - r, cx + 70 + r, cy + r)).filter(ImageFilter.GaussianBlur(0.8))
+    mask = Image.new("L", (2 * r, 2 * r), 0)
+    ImageDraw.Draw(mask).ellipse((4, 4, 2 * r - 4, 2 * r - 4), fill=255)
+    im.paste(patch, (cx - r, cy - r), mask.filter(ImageFilter.GaussianBlur(10)))
+
+
 def crop_for(frame, bbox, src):
     im = Image.open(ROOT / f"{NAMES[frame - 1]}.png").convert("RGB")
+    if frame == 10:
+        erase_star(im)
     sw, sh = im.size
     if src:
         out = im.crop(src)
@@ -136,6 +150,8 @@ for tex, frame, bbox, src in jobs:
 for old in OUT.glob("p*.jpg"):
     if old.name not in done:
         old.unlink()
+if SKY_FILE.exists():
+    Image.open(SKY_FILE).convert("RGB").save(OUT / "sky.png")
 # Угловые украшения рамок — из окна игры (Image/Popup/popup_bg.png): лист и лиана с цветком, в 3 раза крупнее.
 bg = ROOT.parent / "data" / "Image" / "Popup" / "popup_bg.png"
 if bg.exists():

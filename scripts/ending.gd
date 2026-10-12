@@ -13,12 +13,13 @@ const LIME_HI := Color("e2ee5c")
 const LIME_DARK := Color("6f7d00")
 const VW := 1280.0
 const VH := 720.0
-## Положение звёзд трёх нарисованных врезок в кадре 10 (доли панели): по исходной картинке (справа внизу).
-const STAR_REL := [Vector2(0.58, 0.843), Vector2(0.746, 0.843), Vector2(0.9015, 0.843)]
-## Третья врезка в кадре 10 (доли панели) и путь росчерка по ней (доли врезки): от конца нарисованного хвоста к звезде.
-const INSET3 := Rect2(0.8372, 0.7806, 0.1458, 0.178)
-const GLINT_FROM := Vector2(0.98, 0.12)
-const GLINT_TO := Vector2(0.44, 0.35)
+## Врезки «ночей» кадра 10 собираются в коде: пустое небо (data_ref/comic/sky.png) и звёзды, рисуемые сценой.
+const INSET_W := 148.0  # логических px; высота — по пропорции неба 225:180
+const INSET_GAP := 30.0
+const INSET_STAR := Vector2(0.5, 0.4)  # где звезда во врезке (доли врезки)
+const NIGHT_SIZES := [7.0, 13.0, 22.0]  # размер свечения звезды во врезках
+const MAIN_SIZES := [8.0, 15.0, 26.0]  # и в большом кадре — растёт синхронно
+const FALL_TO := Vector2(0.95, 0.32)  # куда падает звезда в большом кадре (доли панели)
 
 var layout := {}
 var textures := {}  # файл -> ImageTexture
@@ -36,9 +37,7 @@ var leaf_tex: Texture2D
 var vine_tex: Texture2D
 var finished := false
 var star_done := false
-var star_k := 1.0  # приближение камеры на странице со звездой
-var twinkles: Array = []  # {node, rel, phase, t, alpha, size} — свечение звёзд врезок, следует за наездом камеры
-var flare := 0.0  # вспышка последней звезды (прибавка к размеру свечения)
+var sky_tex: Texture2D
 
 
 func _ready() -> void:
@@ -62,6 +61,9 @@ func _ready() -> void:
 				leaf_tex = tx
 			else:
 				vine_tex = tx
+	var sky_path := ProjectSettings.globalize_path(COMIC_DIR + "sky.png")
+	if FileAccess.file_exists(sky_path):
+		sky_tex = ImageTexture.create_from_image(Image.load_from_file(sky_path))
 	glow_tex = GradientTexture2D.new()
 	glow_tex.width = 128
 	glow_tex.height = 128
@@ -118,12 +120,7 @@ func _draw() -> void:
 func _process(delta: float) -> void:
 	# Медленный наезд камеры внутри показанных панелей (Ken Burns): uv чуть сжимается к центру (кораблю — на последней).
 	for p in panels:
-		if not p.shown:
-			continue
-		if p.data.get("role", "") == "night":
-			_set_uv(p, star_k)
-			_place_twinkles(p, delta)
-		elif p.zoom:
+		if p.shown and p.zoom:
 			p.age += delta
 			_set_uv(p, 1.0 + minf(p.age, 16.0) * (0.012 if p.data.get("role", "") == "ship" else 0.004))
 
@@ -204,16 +201,18 @@ func _build_page(page: Dictionary) -> void:
 		img.texture = tex
 		holder.add_child(img)
 		var entry := {"node": img, "holder": holder, "poly": poly, "bbox": bb, "tex_size": Vector2(tex.get_size()),
-			"zoom": pd.get("role", "") != "inset", "age": 0.0, "shown": false, "data": pd}
+			"zoom": pd.get("role", "") != "night", "age": 0.0, "shown": false, "data": pd}
 		_set_uv(entry, 1.0)
 		_frame(holder, poly, page.panels.find(pd) == 0 and page.kind == "panels")
 		panels.append(entry)
 
 
 ## Рамка панели: тёмный кант, лаймовая кайма окон игры, светлая подсветка, тёмная внутренняя линия и угловые листья.
-func _frame(holder: Node2D, poly: PackedVector2Array, with_vine: bool) -> void:
+func _frame(holder: Node2D, poly: PackedVector2Array, with_vine: bool, thin := false) -> void:
 	# [сдвиг внутрь, толщина, цвет]
 	var layers := [[0.0, 17.0, INK], [0.0, 12.0, LIME], [2.5, 2.5, LIME_HI], [6.5, 3.0, LIME_DARK], [9.0, 2.0, Color(0, 0, 0, 0.55)]]
+	if thin:  # врезки: рамка вдвое тоньше
+		layers = [[0.0, 9.0, INK], [0.0, 6.0, LIME], [1.5, 1.5, LIME_HI]]
 	for l in layers:
 		var ln := Line2D.new()
 		ln.points = _inset_poly(poly, l[0]) if l[0] > 0.0 else poly
@@ -222,7 +221,7 @@ func _frame(holder: Node2D, poly: PackedVector2Array, with_vine: bool) -> void:
 		ln.default_color = l[2]
 		ln.joint_mode = Line2D.LINE_JOINT_SHARP
 		holder.add_child(ln)
-	if leaf_tex == null:
+	if leaf_tex == null or thin:
 		return
 	var n := poly.size()
 	var c := Vector2.ZERO
@@ -350,78 +349,172 @@ func _additive() -> CanvasItemMaterial:
 	return m
 
 
-## Свечение звёзд врезок: мягкие пятна поверх нарисованных звёзд, пульсируют; следуют за приближением камеры.
-func _place_twinkles(p: Dictionary, delta: float) -> void:
-	var bb: Rect2 = p.bbox
-	var c := bb.get_center()
-	if p.data.has("focus"):
-		c = bb.position + Vector2(p.data.focus[0], p.data.focus[1]) * bb.size
-	for tw in twinkles:
-		tw.t += delta
-		var base: Vector2 = bb.position + tw.rel * bb.size
-		var n: Sprite2D = tw.node
-		n.position = c + (base - c) * star_k
-		n.scale = Vector2.ONE * (0.4 + 0.1 * sin(tw.t * 2.2 + tw.phase)) * star_k * (tw.size + (flare if tw.rel == STAR_REL[2] else 0.0))
-		n.modulate.a = tw.alpha * (0.6 + 0.4 * sin(tw.t * 2.2 + tw.phase))
+## Звезда: мягкое свечение, четырёхлучевой крест и яркое ядро. size_px — радиус свечения; размер меняется через set_star_size.
+func _make_star(parent: Node, pos: Vector2, size_px: float, rays := true) -> Node2D:
+	var root := Node2D.new()
+	root.position = pos
+	var glow := Sprite2D.new()
+	glow.texture = glow_tex
+	glow.material = _additive()
+	glow.name = "glow"
+	root.add_child(glow)
+	if rays:
+		for ang in [0.0, PI * 0.5]:
+			var ray := Line2D.new()
+			ray.points = PackedVector2Array([Vector2(-1, 0), Vector2(1, 0)])
+			ray.rotation = ang
+			ray.material = _additive()
+			ray.default_color = Color(0.85, 0.92, 1.0, 0.9)
+			ray.name = "ray%d" % int(ang * 10)
+			root.add_child(ray)
+	var core := Sprite2D.new()
+	core.texture = glow_tex
+	core.material = _additive()
+	core.name = "core"
+	root.add_child(core)
+	parent.add_child(root)
+	_set_star_size(root, size_px)
+	return root
 
 
-func _add_twinkles(p: Dictionary) -> void:
-	twinkles.clear()
-	for k in 3:
-		var glow := Sprite2D.new()
-		glow.texture = glow_tex
-		glow.material = _additive()
-		glow.modulate.a = 0.0
-		p.holder.add_child(glow)
-		twinkles.append({"node": glow, "rel": STAR_REL[k], "phase": k * 1.3, "t": 0.0, "alpha": 0.5 + 0.15 * k, "size": 1.0 + 0.25 * k})
+func _set_star_size(star: Node2D, size_px: float) -> void:
+	star.get_node("glow").scale = Vector2.ONE * size_px / 64.0
+	star.get_node("core").scale = Vector2.ONE * size_px / 150.0
+	for ang in [0, 15]:
+		var ray := star.get_node_or_null("ray%d" % ang) as Line2D
+		if ray:
+			ray.scale = Vector2.ONE * size_px * 1.5
+			ray.width = 0.06
+
+
+func _star_size_tween(star: Node2D, to: float, time: float) -> Tween:
+	var cur: float = star.get_node("glow").scale.x * 64.0
+	var t := create_tween()
+	t.tween_method(func(v: float) -> void: _set_star_size(star, v), cur, to, time).set_trans(Tween.TRANS_SINE)
+	return t
+
+
+## Врезка «ночи»: рамка со скошенными боками, небо и звезда; возвращает {node, star}.
+func _make_inset(parent: Node2D, x: float, y: float, w: float, h: float, night: int) -> Dictionary:
+	var lean := 12.0
+	var poly := PackedVector2Array([Vector2(x + lean, y), Vector2(x + w, y), Vector2(x + w - lean, y + h), Vector2(x, y + h)])
+	var holder := Node2D.new()
+	holder.modulate.a = 0.0
+	parent.add_child(holder)
+	var sh := Polygon2D.new()
+	sh.polygon = poly
+	sh.color = Color(0, 0, 0, 0.35)
+	sh.position = Vector2(5, 6)
+	holder.add_child(sh)
+	var img := Polygon2D.new()
+	img.polygon = poly
+	img.texture = sky_tex
+	var ts := Vector2(sky_tex.get_size())
+	var uv := PackedVector2Array()
+	for v in poly:
+		uv.append(Vector2((v.x - x) / w, (v.y - y) / h) * ts)
+	img.uv = uv
+	holder.add_child(img)
+	_frame(holder, poly, false, true)
+	var at := Vector2(x + lean * 0.5 + (w - lean) * INSET_STAR.x, y + h * INSET_STAR.y)
+	var star := _make_star(holder, at, NIGHT_SIZES[night] * 0.01, true)
+	if night == 2:  # падающая: хвост к верхнему правому краю
+		var tail := Line2D.new()
+		tail.points = PackedVector2Array([Vector2.ZERO, Vector2(w * 0.4, -h * 0.22)])
+		tail.width = 2.5
+		tail.material = _additive()
+		var g := Gradient.new()
+		g.colors = PackedColorArray([Color(1, 1, 0.92, 0.95), Color(1, 1, 0.92, 0.0)])
+		tail.gradient = g
+		tail.begin_cap_mode = Line2D.LINE_CAP_ROUND
+		star.add_child(tail)
+	return {"node": holder, "star": star, "pos": holder.position}
 
 
 func _play_star() -> void:
 	busy = true
 	hint.visible = false
-	star_k = 1.0
-	await _reveal(0, Vector2(0, -140))  # кадр целиком: мышь, спящие звери, врезки справа внизу
+	await _reveal(0, Vector2(0, -140))  # кадр целиком: мышь, спящие звери, озеро
 	busy = true
-	_add_twinkles(panels[0])
-	await get_tree().create_timer(2.2).timeout
-	# Падающая звезда третьей врезки: яркий росчерк пробегает по нарисованному хвосту, на звезде вспышка. Три раза.
-	for i in 3:
-		await _glint(panels[0])
-		await get_tree().create_timer(0.9).timeout
+	var main: Dictionary = panels[0]
+	var bb: Rect2 = main.bbox
+	var star := _make_star(main.holder, bb.position + Vector2(main.data.focus[0], main.data.focus[1]) * bb.size, 0.01)
+	star.modulate.a = 0.0
+	var f0 := create_tween()
+	f0.tween_property(star, "modulate:a", 1.0, 0.9)
+	_star_size_tween(star, MAIN_SIZES[0] * 0.6, 0.9)
+	await get_tree().create_timer(1.3).timeout
+	var ins_h := INSET_W * float(sky_tex.get_size().y) / float(sky_tex.get_size().x)
+	var x0 := bb.end.x - 40.0 - 3.0 * INSET_W - 2.0 * INSET_GAP
+	var y0 := bb.end.y - 28.0 - ins_h
+	var insets: Array = []
+	var arrows: Array = []
+	for k in 3:
+		var ix := x0 + k * (INSET_W + INSET_GAP)
+		insets.append(_make_inset(main.holder, ix, y0, INSET_W, ins_h, k))
+		if k < 2:
+			var arrow := Polygon2D.new()
+			arrow.polygon = PackedVector2Array([Vector2(0, 0), Vector2(16, 9), Vector2(0, 18)])
+			arrow.color = Color(1, 1, 1, 0.9)
+			arrow.position = Vector2(ix + INSET_W + INSET_GAP * 0.5 - 8.0, y0 + ins_h * 0.5 - 9.0)
+			arrow.modulate.a = 0.0
+			main.holder.add_child(arrow)
+			arrows.append(arrow)
+	# Три «ночи»: врезка выезжает снизу, звезда в ней и в большом кадре становится ярче.
+	for k in 3:
+		var ins: Dictionary = insets[k]
+		var node: Node2D = ins.node
+		var st := create_tween().set_parallel(true)
+		node.position = Vector2(0, 90)
+		st.tween_property(node, "position", Vector2.ZERO, 0.5).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+		st.tween_property(node, "modulate:a", 1.0, 0.35)
+		if k > 0:
+			create_tween().tween_property(arrows[k - 1], "modulate:a", 1.0, 0.3)
+		_star_size_tween(ins.star, NIGHT_SIZES[k], 0.8)
+		_star_size_tween(star, MAIN_SIZES[k], 0.9)
+		await get_tree().create_timer(1.25).timeout
+	await _star_fall(main, star, insets[2].star)
 	star_done = true
 	busy = false
 	hint.visible = true
 
 
-## Росчерк по хвосту падающей звезды в третьей врезке: светлый отрезок идёт к звезде, затем вспышка.
-func _glint(p: Dictionary) -> void:
-	var bb: Rect2 = p.bbox
-	var to_px := func(q: Vector2) -> Vector2:
-		return bb.position + (INSET3.position + q * INSET3.size) * bb.size
-	var a: Vector2 = to_px.call(GLINT_FROM)
-	var b: Vector2 = to_px.call(GLINT_TO)
-	var line := Line2D.new()
-	line.width = 4.0
-	line.material = _additive()
-	line.begin_cap_mode = Line2D.LINE_CAP_ROUND
-	line.end_cap_mode = Line2D.LINE_CAP_ROUND
+## Падение: вспышка в третьей врезке и в кадре, звезда уходит по небу вправо-вниз за дальние скалы с хвостом.
+func _star_fall(main: Dictionary, star: Node2D, inset_star: Node2D) -> void:
+	var bb: Rect2 = main.bbox
+	var from := star.position
+	var to := bb.position + FALL_TO * bb.size
+	var trail := Line2D.new()
+	trail.width = 8.0
+	trail.material = _additive()
 	var grad := Gradient.new()
-	grad.colors = PackedColorArray([Color(1, 1, 0.9, 0.0), Color(1, 1, 0.92, 1.0)])
-	line.gradient = grad
-	p.holder.add_child(line)
+	grad.colors = PackedColorArray([Color(1, 1, 0.9, 0.0), Color(1, 0.95, 0.8, 0.95)])
+	trail.gradient = grad
+	trail.begin_cap_mode = Line2D.LINE_CAP_ROUND
+	trail.end_cap_mode = Line2D.LINE_CAP_ROUND
+	main.holder.add_child(trail)
+	_star_size_tween(inset_star, NIGHT_SIZES[2] * 1.9, 0.2)
+	_star_size_tween(star, MAIN_SIZES[2] * 1.8, 0.25)
+	await get_tree().create_timer(0.35).timeout
+	_star_size_tween(inset_star, NIGHT_SIZES[2], 0.9)
+	# при падении лучи-«плюс» гаснут, остаётся яркая точка с хвостом
+	for ch in star.get_children():
+		if ch is Line2D:
+			create_tween().tween_property(ch, "modulate:a", 0.0, 0.5)
+	_star_size_tween(star, MAIN_SIZES[2] * 0.8, 0.6)
 	var t := create_tween()
 	t.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
 	t.tween_method(func(x: float) -> void:
-		var head := a.lerp(b, x)
-		line.points = PackedVector2Array([a.lerp(b, maxf(0.0, x - 0.4)), head])
-		line.modulate.a = 1.0 - maxf(0.0, x - 0.9) * 10.0 * 0.5
-	, 0.0, 1.0, 0.65)
+		var pos := from.lerp(to, x)
+		star.position = pos
+		trail.points = PackedVector2Array([from.lerp(to, maxf(0.0, x - 0.5)), pos])
+		var a := 1.0 - maxf(0.0, (x - 0.85) / 0.15)
+		star.modulate.a = a
+		trail.modulate.a = a
+	, 0.0, 1.0, 1.5)
 	await t.finished
-	var f := create_tween()
-	f.tween_property(self, "flare", 2.2, 0.15)
-	f.tween_property(self, "flare", 0.3, 0.7)
-	line.queue_free()
-	await f.finished
+	trail.queue_free()
+	await get_tree().create_timer(0.8).timeout
 
 
 # --- Финал ---
@@ -463,6 +556,3 @@ func debug_page(spec: String) -> void:
 	for i in mini(k, panels.size()):
 		panels[i].holder.modulate.a = 1.0
 		panels[i].shown = true
-	if layout.pages[n].kind == "star":
-		_add_twinkles(panels[0])
-		star_k = 1.0
