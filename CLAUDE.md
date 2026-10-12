@@ -21,7 +21,7 @@
   Бой как с карты, с итогами в сохранение: `-- --play=N[,сложность] [--save=путь]`; `--stage/--auto/--shot` сразу открывают бой
   без сохранения. Снимок карты: `-- --map-shot=out.png [--save=путь]`; подготовки к бою (`scenes/setting.tscn`):
   `-- --setting-shot=out.png` (пишет out_hero.png, out_plants.png, out_item.png, out_shop.png).
-  Магазин и инвентарь — `scripts/shop.gd`, `scripts/inventory.gd` (оверлеи, общие для подготовки и боя);
+  Магазин (окно под ПК, не раскладка оригинала; ←/→ вкладки, ↑/↓ выбор, Enter купить, Esc закрыть) и инвентарь — `scripts/shop.gd`, `scripts/inventory.gd` (оверлеи, общие для подготовки и боя);
   в бою окно сразу: `-- --open=inventory|shop|upgrade|pause`; экран достижений: `-- --achievement-shot=out.png`.
   Окна информации подготовки — `scripts/info_popups.gd`, 3D-превью героя — `scripts/hero_preview.gd`.
   Биржа листьев (вкладка LEAF) и достижения — `pw::Progress` (`leaf_price`, `add_record`, `check_achievements`). Предметы в бою — `World::use_item`.
