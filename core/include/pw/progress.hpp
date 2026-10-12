@@ -70,6 +70,11 @@ public:
     // PlayManager::ClearCurrentStage: звёзды по grade1/grade2, лучший счёт, открытие сложностей и следующей стадии.
     int clear_stage(int stage, int difficulty, int score, const Mission& m);
 
+    // Итоги бесконечного режима (InfinityScene): счёт — свободный параметр (в оригинале он уходит в рейтинг
+    // онлайн): убитые звери·10 + убитые боссы·300 + секунды выживания − смерти героя·20. Лучший — infinity_best.
+    static int infinity_score(int time_s, int kills, int boss_kills, int deaths);
+    StageOutcome settle_infinity(float time_s, int kills, int boss_kills, int deaths);
+
     // Итоги боя кампании: начисления в прогресс и данные для экрана результатов.
     StageOutcome settle(int stage, int difficulty, const Mission& m, bool win, float time_s, int kills,
                         int boss_kills, int deaths, int hero_level, std::mt19937& rng, int towers = 0, int npc_lost = 0,

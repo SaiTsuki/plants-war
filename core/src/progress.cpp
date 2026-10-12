@@ -66,6 +66,24 @@ int Progress::stage_score(int time_s, int boss_kills, int deaths) {
     return std::max(0, 1200000 / (time_s + 40) + boss_kills * 300 - deaths * 200);
 }
 
+int Progress::infinity_score(int time_s, int kills, int boss_kills, int deaths) {
+    return std::max(0, kills * 10 + boss_kills * 300 + time_s - deaths * 20);
+}
+
+StageOutcome Progress::settle_infinity(float time_s, int kills, int boss_kills, int deaths) {
+    StageOutcome o;
+    o.win = false;
+    o.time_s = int(time_s);
+    o.kills = kills;
+    o.boss_kills = boss_kills;
+    o.deaths = deaths;
+    o.score = infinity_score(o.time_s, kills, boss_kills, deaths);
+    o.gold = boss_kills * 10;  // как в кампании: золото за убитых боссов
+    gold += o.gold;
+    infinity_best = std::max(infinity_best, o.score);
+    return o;
+}
+
 int Progress::clear_stage(int s, int d, int score, const Mission& m) {
     int stars = score > m.grade2 ? 3 : score > m.grade1 ? 2 : 1;
     StageRecord& r = record(s);

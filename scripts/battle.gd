@@ -67,7 +67,7 @@ func _ready() -> void:
 		# Бой с карты мира: стадия и сложность оттуда, герой и очки характеристик — из сохранения.
 		if not game.load_progress(Session.save_path()):
 			push_error("Сохранение не читается: " + game.error())
-		stage = "stage_%03d" % Session.stage
+		stage = "stage_%03d" % Session.stage  # бесконечный режим — stage_000
 		difficulty = Session.difficulty
 		hero_unit_id = int(game.get_progress().hero)
 	shot_path = args.get("shot", "")
@@ -77,7 +77,9 @@ func _ready() -> void:
 	if args.has("speed"):
 		Engine.time_scale = float(args.speed)
 	var started := false
-	if Session.from_map:
+	if Session.infinity:
+		started = game.start_infinity()
+	elif Session.from_map:
 		game.select_stage(Session.stage, Session.difficulty)
 		started = game.start_from_progress()
 	else:
@@ -265,7 +267,12 @@ func _finish(win: bool) -> void:
 	result_shown = true
 	_play_music("bgm_stageclear.mp3" if win else "bgm_missionfail.mp3", false)
 	print("result: %s t=%.1f" % ["win" if win else "lose", float(game.get_status().time)])
-	if Session.from_map:
+	if Session.infinity:
+		outcome = game.finish_infinity()
+		if not game.save_progress(Session.save_path()):
+			push_error(game.error())
+		_show_infinity_result()
+	elif Session.from_map:
 		outcome = game.finish_stage(Session.stage, Session.difficulty)
 		if not game.save_progress(Session.save_path()):
 			push_error(game.error())
@@ -276,6 +283,23 @@ func _finish(win: bool) -> void:
 		banner.visible = true
 	if game.get_autoplay() and DisplayServer.get_name() == "headless":
 		_quit()
+
+
+## Итоги бесконечного режима (раскладка infinity_ui): счёт, время, убитые боссы, смерти, золото.
+func _show_infinity_result() -> void:
+	ui_result = _make_ui("infinity_ui")
+	if ui_result == null:
+		return
+	ui_result.pressed.connect(_on_result_button)
+	for ui: UiView in [ui_top, ui_bottom]:
+		if ui:
+			ui.visible = false
+	var t := int(outcome.time)
+	ui_result.set_text("gold_num", str(int(outcome.gold)))
+	ui_result.set_text("point_num", str(int(outcome.score)))
+	ui_result.set_text("time_num", "%02d : %02d : %02d" % [t / 3600, t / 60 % 60, t % 60])
+	ui_result.set_text("kill_num", "%d Kill" % int(outcome.boss_kills))
+	ui_result.set_text("die_num", "%d Die" % int(outcome.deaths))
 
 
 ## ClearUI::Initialize / GameoverUI: время, убитые звери-герои, смерти, счёт, золото, звёзды, награда.
@@ -319,8 +343,8 @@ func _show_result(win: bool) -> void:
 	# Порт: гарантированные листья за первую победу на стадии и сложности.
 	var bonus := int(outcome.get("bonus_leaf", 0))
 	if bonus > 0:
-		var t: String = ui_result.by_name["comment_txt"].text
-		ui_result.set_text("comment_txt", "%s\n+%d %s" % [t, bonus, game.text("leaf")])
+		var comment: String = ui_result.by_name["comment_txt"].text
+		ui_result.set_text("comment_txt", "%s\n+%d %s" % [comment, bonus, game.text("leaf")])
 	ui_result.set_text("map_txt", "MAP")
 	ui_result.set_text("next_txt", "NEXT")
 
@@ -329,7 +353,10 @@ func _on_result_button(name: String) -> void:
 	_play_sound("interface_button")
 	match name:
 		"map":
-			Session.to_worldmap()
+			if Session.infinity:
+				Session.to_infinity()
+			else:
+				Session.to_worldmap()
 		"retry":
 			get_tree().reload_current_scene()
 		"next":
@@ -488,7 +515,9 @@ func _unhandled_input(event: InputEvent) -> void:
 					bar.cancel_aim()
 					return
 				# С карты мира — назад на карту (бой не засчитывается, как "out_map" оригинала).
-				if Session.from_map:
+				if Session.infinity:
+					Session.to_infinity()
+				elif Session.from_map:
 					Session.to_worldmap()
 				else:
 					_quit()

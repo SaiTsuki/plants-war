@@ -10,6 +10,7 @@ var models := PWModels.new()
 var ui: UiView
 var popup: UiView
 var option: UiView
+var credit: UiView
 var has_save := false
 var _popup_ok := Callable()
 
@@ -34,12 +35,19 @@ func _ready() -> void:
 	ui = _make("main_ui")
 	option = _make("option_ui")
 	option.visible = false
+	credit = _make("credit_ui")
+	credit.visible = false
+	for n in ["version_kr", "txt4_1_kr", "txt4_2_kr", "txt_cscode_kr", "cscode_kr", "credit_txt_kr"]:
+		credit.show_item(n, false)  # корейский вариант (GetCountryCode == 1) не нужен
+	credit.set_text("version", "v1.5.0")
+	credit.set_text("cscode", "-")
+	credit.pressed.connect(func(_n: String) -> void: credit.visible = false)
 	popup = _make("popup_ui")
 	popup.visible = false
 	ui.pressed.connect(_on_button)
 	option.pressed.connect(_on_option)
 	popup.pressed.connect(_on_popup)
-	for n in ["web", "gift", "policy", "morecoin", "info", "logo_kr"]:
+	for n in ["web", "gift", "policy", "morecoin", "logo_kr"]:
 		ui.show_item(n, false)
 	for n in ["vibration_on", "vibration_off", "vib_txt"]:
 		option.show_item(n, false)
@@ -63,9 +71,6 @@ func _show_save_buttons() -> void:
 		ui.show_item(n, has_save)
 	ui.show_item("newgame", not has_save)
 	ui.show_item("newgame_txt", not has_save)
-	# Бесконечный режим (InfinityScene) ещё не перенесён.
-	ui.show_item("ranking", false)
-	ui.show_item("ranking_txt", false)
 
 
 func _make(layout: String) -> UiView:
@@ -89,6 +94,11 @@ func _on_button(name: String) -> void:
 			game.reset_progress()
 			game.save_progress(Session.save_path())
 			Session.to_intro()
+		"ranking":
+			Session.to_infinity()
+		"info":
+			# MenuScene::TouchEnd "info": титры credit_ui по центру экрана.
+			credit.visible = true
 		"achievement":
 			Session.to_achievement()
 		"option":
@@ -147,7 +157,7 @@ func _on_popup(name: String) -> void:
 
 func _gui_input(event: InputEvent) -> void:
 	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and ui:
-		var v: UiView = popup if popup.visible else option if option.visible else ui
+		var v: UiView = popup if popup.visible else credit if credit.visible else option if option.visible else ui
 		if event.pressed:
 			v.press(event.position)
 		else:
@@ -165,6 +175,8 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_ESCAPE:
 				if popup.visible:
 					_on_popup("cancel")
+				elif credit.visible:
+					credit.visible = false
 				elif option.visible:
 					option.visible = false
 				else:

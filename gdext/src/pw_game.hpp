@@ -60,6 +60,8 @@ public:
     Array get_worldmap() const;  // [{num, x, y}]
     // Бой выбранной в прогрессе стадии: герой, его характеристики и отряд — из прогресса.
     bool start_from_progress();
+    bool start_infinity();  // InfinityScene "start": stage_000, герой и отряд из сохранения
+    Dictionary finish_infinity();
     // Подготовка к бою (SettingScene): каталог героев и союзников, действия; "" — успех, иначе id строки.
     Array get_catalog(const String& type) const;  // "player" | "npc", по order
     Array get_hero_stats(int hero_id) const;

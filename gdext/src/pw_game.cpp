@@ -106,6 +106,39 @@ bool PWGame::start_from_progress() {
     return true;
 }
 
+bool PWGame::start_infinity() {
+    world_ = std::make_unique<pw::World>(data_, res_);
+    pw::StageSetup s;
+    s.stage = "stage_000";
+    s.infinity = true;
+    s.difficulty = 0;
+    s.hero_unit_id = progress_.hero;
+    s.hero_stats = progress_.stats(progress_.hero);
+    s.unit_tray = progress_.tray_units();
+    bot_ = pw::HeroBot{};
+    if (!world_->start(s)) {
+        error_ = world_->error();
+        world_.reset();
+        return false;
+    }
+    return true;
+}
+
+Dictionary PWGame::finish_infinity() {
+    Dictionary d;
+    if (!world_ || world_->result() == 0) return d;
+    pw::StageOutcome o = progress_.settle_infinity(world_->time(), world_->kills(), world_->boss_kills(),
+                                                   world_->hero_deaths());
+    d["score"] = o.score;
+    d["gold"] = o.gold;
+    d["time"] = o.time_s;
+    d["kills"] = o.kills;
+    d["boss_kills"] = o.boss_kills;
+    d["deaths"] = o.deaths;
+    d["best"] = progress_.infinity_best;
+    return d;
+}
+
 void PWGame::step(double dt) {
     if (!world_) return;
     world_->step(float(dt));
@@ -717,6 +750,8 @@ void PWGame::_bind_methods() {
     ClassDB::bind_method(D_METHOD("get_worldmap"), &PWGame::get_worldmap);
     ClassDB::bind_method(D_METHOD("finish_stage", "stage", "difficulty"), &PWGame::finish_stage);
     ClassDB::bind_method(D_METHOD("start_from_progress"), &PWGame::start_from_progress);
+    ClassDB::bind_method(D_METHOD("start_infinity"), &PWGame::start_infinity);
+    ClassDB::bind_method(D_METHOD("finish_infinity"), &PWGame::finish_infinity);
     ClassDB::bind_method(D_METHOD("get_catalog", "type"), &PWGame::get_catalog);
     ClassDB::bind_method(D_METHOD("get_hero_stats", "hero_id"), &PWGame::get_hero_stats);
     ClassDB::bind_method(D_METHOD("stage_points"), &PWGame::stage_points);

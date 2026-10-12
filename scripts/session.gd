@@ -7,6 +7,7 @@ const OPTION_PATH := "user://option.cfg"
 const DATA_DIR := "res://data"
 
 var from_map := false  # бой запущен с карты мира: итоги идут в сохранение
+var infinity := false  # бой — бесконечный режим (stage_000); итоги идут в сохранение, как с карты
 var stage := 1
 var difficulty := 0  # 0 normal, 1 hard, 2 hell
 ## Настройки (PlayManager::SaveOption): музыка и звуки. Вибрация и push не переносятся.
@@ -120,14 +121,33 @@ func data_dir() -> String:
 
 func start_battle(stage_num: int, diff: int) -> void:
 	from_map = true
+	infinity = stage_num == 0  # --play=0: бесконечный режим (проверки)
 	stage = stage_num
 	difficulty = diff
+	get_tree().change_scene_to_file("res://scenes/battle.tscn")
+
+
+## InfinityScene: окно бесконечного режима с лучшим счётом и кнопкой старта.
+func to_infinity() -> void:
+	from_map = false
+	infinity = false
+	infinity = false
+	get_tree().change_scene_to_file("res://scenes/infinity.tscn")
+
+
+## InfinityScene::TouchEnd "start": бой на stage_000.
+func start_infinity() -> void:
+	from_map = true
+	infinity = true
+	stage = 0
+	difficulty = 0
 	get_tree().change_scene_to_file("res://scenes/battle.tscn")
 
 
 ## Подготовка к бою (герой, отряд) выбранной стадии.
 func to_setting(stage_num: int, diff: int) -> void:
 	from_map = false
+	infinity = false
 	stage = stage_num
 	difficulty = diff
 	get_tree().change_scene_to_file("res://scenes/setting.tscn")
@@ -135,11 +155,13 @@ func to_setting(stage_num: int, diff: int) -> void:
 
 func to_menu() -> void:
 	from_map = false
+	infinity = false
 	get_tree().change_scene_to_file("res://scenes/menu.tscn")
 
 
 func to_intro() -> void:
 	from_map = false
+	infinity = false
 	get_tree().change_scene_to_file("res://scenes/intro.tscn")
 
 
@@ -151,14 +173,17 @@ func start_tutorial(_game: PWGame) -> void:
 
 func to_guide() -> void:
 	from_map = false
+	infinity = false
 	get_tree().change_scene_to_file("res://scenes/guide.tscn")
 
 
 func to_achievement() -> void:
 	from_map = false
+	infinity = false
 	get_tree().change_scene_to_file("res://scenes/achievement.tscn")
 
 
 func to_worldmap() -> void:
 	from_map = false
+	infinity = false
 	get_tree().change_scene_to_file("res://scenes/worldmap.tscn")

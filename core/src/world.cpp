@@ -24,6 +24,7 @@ constexpr size_t kTraySlots = 6;        // PlayManager::EquipUnit: ячейки 
 constexpr int kMaxNpc = 50;             // ObjectManager::CreateNpc: 50 ячеек
 constexpr float kUnitHeight = 12.f;     // высота вылета снаряда
 // Босс (ObjectManager::Initialize/Update/RegenBoss, Boss::*).
+constexpr float kBossAfterQueue = 2.f;  // 2000 мс
 constexpr float kBossFirst = 20.f;      // таймер босса стартует с 20000 мс
 constexpr float kBossRegenBase = 10.f, kBossRegenPerLevel = 2.f;  // пока жив: уровень*2000 + 10000 мс
 constexpr float kBossHealAt = 0.5f;     // Boss::AINormal: HP < 50 % — идти лечиться
@@ -367,6 +368,12 @@ void World::spawn_wave() {
     if (const Mission* m = mission())
         for (auto& name : m->enemies)
             if (auto* d = data_.unit(name)) enemy_queue_.push_back(d->id);
+    // PlayScene::RegenUnit: в бесконечном режиме (PlayManager+0x10 = 0) обычная волна при wave_level > 0
+    // дописывает в очередь копии её первых wave_level зверей.
+    if (setup_.infinity && !stampede_ && wave_level_ > 0) {
+        size_t n = std::min(enemy_queue_.size(), size_t(wave_level_));
+        for (size_t i = 0; i < n; ++i) enemy_queue_.push_back(enemy_queue_[i]);
+    }
 }
 
 const Mission* World::mission() const {
@@ -602,6 +609,9 @@ void World::update_boss_regen(float dt) {
     }
     const Mission* m = mission();
     if (!m || m->boss.empty()) return;
+    // PlayScene::RegenUnit: после второй волны (PlayManager+0x2c == 2) с пустой очередью зверей
+    // таймер босса не больше 2000 мс.
+    if (wave_count_ == 3 && enemy_queue_.empty() && boss_regen_t_ > kBossAfterQueue) boss_regen_t_ = kBossAfterQueue;
     boss_regen_t_ -= dt;
     if (boss_regen_t_ <= 0) regen_boss();
 }
@@ -984,6 +994,9 @@ void World::launch_weapon(Unit& u, const WeaponData* w, int target, float tx, fl
 void World::undergo(Unit* attacker, Unit& t, int damage, const std::string& effect) {
     // AttackableUnit::UndergoAttack: урон минус броня (щит — вдвое), не меньше 1; вампиризм атакующего.
     if (t.state == State::Dead || t.max_hp <= 0) return;
+    // infinity_info: «последняя башня зверей неуязвима» — в бесконечном режиме святилище зверей не падает
+    // (механизм оригинала не найден — свободный параметр: считаем «последней башней» само святилище).
+    if (setup_.infinity && t.kind == Kind::Holy && t.side == Side::Enemy) return;
     // Tower::UndergoAttack: своя башня под "Tower Reinforcement" получает половину урона (до брони).
     if (t.kind == Kind::Tower && t.side == Side::Player && item_t_.tower_up > 0) damage /= 2;
     int dmg = damage - t.armor;
