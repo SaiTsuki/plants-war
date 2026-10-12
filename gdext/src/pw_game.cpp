@@ -737,6 +737,7 @@ void PWGame::_bind_methods() {
     ClassDB::bind_method(D_METHOD("set_story2_seen"), &PWGame::set_story2_seen);
     ClassDB::bind_method(D_METHOD("get_shop", "tab"), &PWGame::get_shop);
     ClassDB::bind_method(D_METHOD("buy_shop", "tab", "index"), &PWGame::buy_shop);
+    ClassDB::bind_method(D_METHOD("add_item", "id", "n"), &PWGame::add_item);
     ClassDB::bind_method(D_METHOD("add_quick", "item_id"), &PWGame::add_quick);
     ClassDB::bind_method(D_METHOD("remove_quick", "slot"), &PWGame::remove_quick);
     ClassDB::bind_method(D_METHOD("use_item", "item_id"), &PWGame::use_item);

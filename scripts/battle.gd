@@ -37,7 +37,6 @@ var paused := false
 var zoom := 0.22
 var cam_focus := Vector2.ZERO
 var follow_hero := true
-var sounds := {}
 var result_shown := false
 var shot_path := ""  # --shot=путь.png --shot-at=сек: снимок экрана и выход (для проверок)
 var shot_at := 0.0
@@ -347,7 +346,6 @@ func _quit() -> void:
 			c.stop()
 			c.stream = null
 			c.queue_free()
-	sounds.clear()
 	music.stop()
 	music.stream = null
 	# Аудиосервер отпускает воспроизведения только на следующих тактах микширования.
@@ -357,31 +355,12 @@ func _quit() -> void:
 
 
 func _play_sound(name: String) -> void:
-	if name == "" or quitting:
-		return
-	var stream: AudioStream = sounds.get(name)
-	if stream == null and not sounds.has(name):
-		var path := ProjectSettings.globalize_path(DATA_DIR) + "/Sound/" + name + ".wav"
-		stream = AudioStreamWAV.load_from_file(path) if FileAccess.file_exists(path) else null
-		sounds[name] = stream
-	if stream == null:
-		return
-	var p := AudioStreamPlayer.new()
-	p.stream = stream
-	p.volume_db = -6.0
-	add_child(p)
-	p.play()
-	p.finished.connect(p.queue_free)
+	if not quitting:
+		Session.play_sound(self, name, -6.0)
 
 
 func _play_music(file: String, loop: bool) -> void:
-	var path := ProjectSettings.globalize_path(DATA_DIR) + "/Sound/" + file
-	if not FileAccess.file_exists(path):
-		return
-	var s := AudioStreamMP3.load_from_file(path)
-	s.loop = loop
-	music.stream = s
-	music.play()
+	Session.play_music(self, file, loop, music)
 
 
 # --- Камера и ввод ---
@@ -745,16 +724,7 @@ func _ask(text: String, on_ok := Callable()) -> void:
 	if ui_popup == null:
 		_announce(text)
 		return
-	ui_popup.visible = true
-	ui_popup.set_text("txt", text)
-	var question := on_ok.is_valid()
-	for n in ["ok", "ok_txt", "cancel", "cancel_txt"]:
-		ui_popup.show_item(n, question)
-	ui_popup.show_item("ok2", not question)
-	ui_popup.show_item("ok2_txt", not question)
-	ui_popup.set_text("ok_txt", "OK")
-	ui_popup.set_text("ok2_txt", "OK")
-	ui_popup.set_text("cancel_txt", "CANCEL")
+	ui_popup.show_popup(text, on_ok.is_valid())
 	_popup_ok = on_ok
 
 

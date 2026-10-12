@@ -55,6 +55,36 @@ func setup(m: PWModels, layout: String, ani_override := "") -> bool:
 	return true
 
 
+## Один ролик по центру без раскладки (MoviePlayer сцен Logo/Ending): картинка с именем "movie".
+func setup_movie(m: PWModels, ani_name: String, movie: String) -> bool:
+	models = m
+	ani = ani_name
+	var info: Dictionary = m.ani_movie_info(ani, movie)
+	if info.is_empty():
+		return false
+	textures = info.textures
+	var e := {"kind": "image", "name": "movie", "pos": Vector2.ZERO, "movie": movie, "repeat": false,
+		"enable": true, "visible": true, "tick": 0, "acc": 0.0}
+	items = [e]
+	by_name = {"movie": e}
+	set_anchors_preset(Control.PRESET_FULL_RECT)
+	mouse_filter = Control.MOUSE_FILTER_IGNORE
+	return true
+
+
+## Раскладка popup_ui (PopupManager::InitPopup): вопрос OK/CANCEL или сообщение с одной OK.
+func show_popup(text: String, question: bool) -> void:
+	visible = true
+	set_text("txt", text)
+	for n in ["ok", "ok_txt", "cancel", "cancel_txt"]:
+		show_item(n, question)
+	show_item("ok2", not question)
+	show_item("ok2_txt", not question)
+	set_text("ok_txt", "OK")
+	set_text("ok2_txt", "OK")
+	set_text("cancel_txt", "CANCEL")
+
+
 func set_text(name: String, text: String) -> void:
 	if by_name.has(name):
 		by_name[name].text = text
@@ -209,6 +239,11 @@ func _draw_text(e: Dictionary, origin: Vector2, s: float) -> void:
 			# Поле с шириной (TextBox width): перенос по словам.
 			var msz := fnt.get_multiline_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, w, fs)
 			var mat := _aligned(e, origin, msz)
+			# Системный шрифт порта крупнее iOS-ного: длинный текст у края окна уменьшать, пока не влезет.
+			while fs > 8 and mat.y + msz.y > size.y - 2.0 * s:
+				fs -= 1
+				msz = fnt.get_multiline_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, w, fs)
+				mat = _aligned(e, origin, msz)
 			draw_set_transform(Vector2.ZERO)
 			draw_multiline_string(fnt, mat + Vector2(0, fnt.get_ascent(fs)), text, HORIZONTAL_ALIGNMENT_LEFT, w, fs, -1, col)
 			return

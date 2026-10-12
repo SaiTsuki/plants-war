@@ -25,7 +25,6 @@ var list: Array = []
 var scroll := 0.0
 var _dragging := false
 var _drag := 0.0
-var _music: AudioStreamPlayer
 
 
 func _ready() -> void:
@@ -164,15 +163,7 @@ func _on_row(name: String, i: int) -> void:
 	if err == "":
 		game.save_progress(Session.save_path())
 		_play_sound("interface_install")
-		popup.visible = true
-		popup.set_text("txt", "%s\n%s" % [game.text("achievement_reward"), str(e.reward)])
-		popup.show_item("ok", false)
-		popup.show_item("ok_txt", false)
-		popup.show_item("cancel", false)
-		popup.show_item("cancel_txt", false)
-		popup.show_item("ok2", true)
-		popup.show_item("ok2_txt", true)
-		popup.set_text("ok2_txt", "OK")
+		popup.show_popup("%s\n%s" % [game.text("achievement_reward"), str(e.reward)], false)
 		list = game.get_achievements()
 		_refresh()
 
@@ -189,14 +180,7 @@ func _on_button(name: String) -> void:
 
 
 func _play_sound(n: String) -> void:
-	var path := Session.data_dir() + "/Sound/" + n + ".wav"
-	if not FileAccess.file_exists(path):
-		return
-	var p := AudioStreamPlayer.new()
-	p.stream = AudioStreamWAV.load_from_file(path)
-	add_child(p)
-	p.play()
-	p.finished.connect(p.queue_free)
+	Session.play_sound(self, n)
 
 
 func _gui_input(event: InputEvent) -> void:

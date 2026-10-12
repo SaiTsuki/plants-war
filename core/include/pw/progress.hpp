@@ -148,11 +148,11 @@ public:
     std::array<int, kTraySize> tray{};       // PlayManager+0x88: союзники в ячейках, −1 — пусто
     int standby_all = 0;                     // PlayManager+3964: PLANT POINTS на всех стадиях
     int infinity_best = 0;                   // PlayManager+4284
-    float leaf_pressure = 0;
+    float leaf_pressure = 0;                 // биржа: «перегрев» спроса на листья, не меньше 0
     bool story2_seen = false;                // PlayManager+4308: сюжетная картинка перед вторым листом показана
     std::array<int, kRecords> records{};
     std::map<int, std::pair<bool, bool>> achieved;  // id -> (открыто, награда получена): PlayManager+(id+0x7f8)·2
-    std::vector<int> unlocked_new;                  // открыты, плашка ещё не показана (не сохраняется)                 // биржа: «перегрев» спроса на листья, не меньше 0
+    std::vector<int> unlocked_new;                  // открыты, плашка ещё не показана (не сохраняется)
 
 private:
     std::array<StageRecord, kStages> stages_;

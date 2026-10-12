@@ -90,16 +90,7 @@ func _make_ui(layout: String) -> UiView:
 
 
 func _play_music(file: String) -> void:
-	var path := Session.data_dir() + "/Sound/" + file
-	if not FileAccess.file_exists(path):
-		return
-	var p := AudioStreamPlayer.new()
-	var s := AudioStreamMP3.load_from_file(path)
-	s.loop = true
-	p.stream = s
-	p.volume_db = -10.0
-	add_child(p)
-	p.play()
+	Session.play_music(self, file)
 
 
 ## WorldmapScene::SetMap: лист, прокрутка к текущей стадии, кнопки листов и счётчики прохождений.

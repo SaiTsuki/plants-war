@@ -62,7 +62,6 @@ var _hero_scroll := 0.0
 var _drag := ""  # hero | units — какой список тянем
 var _drag_from := Vector2.ZERO
 var _drag_moved := 0.0
-var _music: AudioStreamPlayer
 var _layer: Control
 var _c: CanvasItem = self  # куда рисуют помощники: корень (фон) или слой иконок
 
@@ -153,27 +152,11 @@ func _make_ui(layout: String) -> UiView:
 
 
 func _play_music(file: String) -> void:
-	var path := Session.data_dir() + "/Sound/" + file
-	if not FileAccess.file_exists(path):
-		return
-	_music = AudioStreamPlayer.new()
-	var s := AudioStreamMP3.load_from_file(path)
-	s.loop = true
-	_music.stream = s
-	_music.volume_db = -10.0
-	add_child(_music)
-	_music.play()
+	Session.play_music(self, file)
 
 
-func _play_sound(name: String) -> void:
-	var path := Session.data_dir() + "/Sound/" + name + ".wav"
-	if name == "" or not FileAccess.file_exists(path):
-		return
-	var p := AudioStreamPlayer.new()
-	p.stream = AudioStreamWAV.load_from_file(path)
-	add_child(p)
-	p.play()
-	p.finished.connect(p.queue_free)
+func _play_sound(n: String) -> void:
+	Session.play_sound(self, n)
 
 
 func _refresh() -> void:
@@ -403,16 +386,7 @@ func _on_item_cell(i: int, name: String) -> void:
 
 ## Сообщение (ok2) или вопрос (ok/cancel) с действием по OK.
 func _ask(text: String, on_ok := Callable()) -> void:
-	popup.visible = true
-	popup.set_text("txt", text)
-	var question := on_ok.is_valid()
-	for n in ["ok", "ok_txt", "cancel", "cancel_txt"]:
-		popup.show_item(n, question)
-	popup.show_item("ok2", not question)
-	popup.show_item("ok2_txt", not question)
-	popup.set_text("ok_txt", "OK")
-	popup.set_text("ok2_txt", "OK")
-	popup.set_text("cancel_txt", "CANCEL")
+	popup.show_popup(text, on_ok.is_valid())
 	_popup_ok = on_ok
 
 

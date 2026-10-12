@@ -1,7 +1,7 @@
 extends Control
 ## Главное меню (MenuScene, раскладка main_ui): CONTINUE / NEW GAME, достижения со счётчиком
-## неполученных наград. Кнопки сетевых сервисов (web, gift, policy, morecoin) не переносятся.
-## Слот INFINITY (бесконечный режим, M5) пока занят кнопкой NEW GAME, когда сохранение уже есть.
+## неполученных наград, настройки (option_ui: музыка, звуки, сброс игры).
+## Кнопки сетевых сервисов (web, gift, policy, morecoin) не переносятся.
 
 const UiView := preload("res://scripts/ui_view.gd")
 
@@ -9,9 +9,9 @@ var game := PWGame.new()
 var models := PWModels.new()
 var ui: UiView
 var popup: UiView
+var option: UiView
 var has_save := false
 var _popup_ok := Callable()
-var _music: AudioStreamPlayer
 
 
 func _ready() -> void:
@@ -32,21 +32,21 @@ func _ready() -> void:
 	has_save = FileAccess.file_exists(Session.save_path())
 	game.load_progress(Session.save_path())
 	ui = _make("main_ui")
+	option = _make("option_ui")
+	option.visible = false
 	popup = _make("popup_ui")
 	popup.visible = false
 	ui.pressed.connect(_on_button)
+	option.pressed.connect(_on_option)
 	popup.pressed.connect(_on_popup)
-	for n in ["web", "gift", "policy", "morecoin", "info", "logo_kr", "option", "guide"]:
+	for n in ["web", "gift", "policy", "morecoin", "info", "logo_kr", "guide"]:
 		ui.show_item(n, false)
-	ui.show_item("resume", has_save)
-	ui.show_item("resume_txt", has_save)
-	ui.show_item("newgame", not has_save)
-	ui.show_item("newgame_txt", not has_save)
-	ui.show_item("ranking", has_save)
-	ui.show_item("ranking_txt", has_save)
+	for n in ["vibration_on", "vibration_off", "vib_txt"]:
+		option.show_item(n, false)
+	_show_save_buttons()
 	ui.set_text("resume_txt", "CONTINUE")
 	ui.set_text("newgame_txt", "NEW GAME")
-	ui.set_text("ranking_txt", "NEW GAME")
+	ui.set_text("ranking_txt", "INFINITY")
 	ui.set_text("achievement_txt", "ACHIEVEMENT")
 	ui.set_text("version", "Plants War — PC port")
 	var unclaimed := 0
@@ -55,6 +55,17 @@ func _ready() -> void:
 	ui.show_item("achievement_num", unclaimed > 0)
 	ui.set_text("achievement_num", str(unclaimed))
 	_play_music("menu.mp3")
+
+
+## MenuScene::MenuScene: CONTINUE при сохранении, иначе NEW GAME; INFINITY — только при сохранении.
+func _show_save_buttons() -> void:
+	for n in ["resume", "resume_txt", "ranking", "ranking_txt"]:
+		ui.show_item(n, has_save)
+	ui.show_item("newgame", not has_save)
+	ui.show_item("newgame_txt", not has_save)
+	# Бесконечный режим (InfinityScene) ещё не перенесён.
+	ui.show_item("ranking", false)
+	ui.show_item("ranking_txt", false)
 
 
 func _make(layout: String) -> UiView:
@@ -74,29 +85,55 @@ func _on_button(name: String) -> void:
 		"resume":
 			Session.to_worldmap()
 		"newgame":
-			_new_game()
-		"ranking":
-			# Сохранение есть — новая игра его сотрёт: переспросить.
-			_ask("Start a new game?\nCurrent progress will be lost.", _new_game)
+			# PlayManager::InitData и сюжетное интро.
+			game.reset_progress()
+			game.save_progress(Session.save_path())
+			Session.to_intro()
 		"achievement":
 			Session.to_achievement()
+		"option":
+			_open_option()
 
 
-func _new_game() -> void:
+## MenuScene::PopupOptionUI: из пары bgm_on/bgm_off (и effect_*) видна кнопка текущего состояния.
+func _open_option() -> void:
+	option.visible = true
+	option.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	option.show_item("bgm_on", Session.bgm)
+	option.show_item("bgm_off", not Session.bgm)
+	option.show_item("effect_on", Session.fx)
+	option.show_item("effect_off", not Session.fx)
+
+
+func _on_option(name: String) -> void:
+	_play_sound("interface_button")
+	match name:
+		"close":
+			option.visible = false
+		"bgm_on", "bgm_off":
+			Session.set_option(name == "bgm_off", Session.fx)
+			_open_option()
+		"effect_on", "effect_off":
+			Session.set_option(Session.bgm, name == "effect_off")
+			_open_option()
+		"reset":
+			_ask(game.text("game_reset"), _reset_game)
+
+
+## MenuScene::PopupMethod(1): InitData, удаление сохранения, сообщение game_reset_ok.
+func _reset_game() -> void:
 	game.reset_progress()
-	game.save_progress(Session.save_path())
-	Session.to_worldmap()
+	DirAccess.remove_absolute(Session.save_path())
+	has_save = false
+	option.visible = false
+	_show_save_buttons()
+	ui.show_item("achievement_num", false)
+	popup.show_popup(game.text("game_reset_ok"), false)
+	_popup_ok = Callable()
 
 
 func _ask(text: String, on_ok: Callable) -> void:
-	popup.visible = true
-	popup.set_text("txt", text)
-	for n in ["ok", "ok_txt", "cancel", "cancel_txt"]:
-		popup.show_item(n, true)
-	popup.show_item("ok2", false)
-	popup.show_item("ok2_txt", false)
-	popup.set_text("ok_txt", "OK")
-	popup.set_text("cancel_txt", "CANCEL")
+	popup.show_popup(text, true)
 	_popup_ok = on_ok
 
 
@@ -108,7 +145,7 @@ func _on_popup(name: String) -> void:
 
 func _gui_input(event: InputEvent) -> void:
 	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and ui:
-		var v: UiView = popup if popup.visible else ui
+		var v: UiView = popup if popup.visible else option if option.visible else ui
 		if event.pressed:
 			v.press(event.position)
 		else:
@@ -126,29 +163,15 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_ESCAPE:
 				if popup.visible:
 					_on_popup("cancel")
+				elif option.visible:
+					option.visible = false
 				else:
 					get_tree().quit()
 
 
 func _play_music(file: String) -> void:
-	var path := Session.data_dir() + "/Sound/" + file
-	if not FileAccess.file_exists(path):
-		return
-	_music = AudioStreamPlayer.new()
-	var s := AudioStreamMP3.load_from_file(path)
-	s.loop = true
-	_music.stream = s
-	_music.volume_db = -10.0
-	add_child(_music)
-	_music.play()
+	Session.play_music(self, file)
 
 
 func _play_sound(n: String) -> void:
-	var path := Session.data_dir() + "/Sound/" + n + ".wav"
-	if not FileAccess.file_exists(path):
-		return
-	var p := AudioStreamPlayer.new()
-	p.stream = AudioStreamWAV.load_from_file(path)
-	add_child(p)
-	p.play()
-	p.finished.connect(p.queue_free)
+	Session.play_sound(self, n)

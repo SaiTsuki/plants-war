@@ -195,16 +195,7 @@ func _on_button(name: String) -> void:
 
 
 func _ask(text: String, on_ok := Callable()) -> void:
-	popup.visible = true
-	popup.set_text("txt", text)
-	var question := on_ok.is_valid()
-	for n in ["ok", "ok_txt", "cancel", "cancel_txt"]:
-		popup.show_item(n, question)
-	popup.show_item("ok2", not question)
-	popup.show_item("ok2_txt", not question)
-	popup.set_text("ok_txt", "OK")
-	popup.set_text("ok2_txt", "OK")
-	popup.set_text("cancel_txt", "CANCEL")
+	popup.show_popup(text, on_ok.is_valid())
 	_popup_ok = on_ok
 
 
