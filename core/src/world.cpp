@@ -10,6 +10,7 @@ namespace {
 
 constexpr float kScanPeriod = 0.5f;     // AttackableUnit::Scan: 500 мс
 constexpr float kGuardLeash = 150.f;     // свободный параметр порта: оборона точки — цель не дальше этого (+дальность) от якоря
+constexpr float kAimSearch = 260.f, kAimCluster = 100.f;  // свободный параметр порта: умный прицел скиллов героя
 constexpr float kScanRadius = 300.f;    // Unit::UpdateUnitData: радиус поиска целей
 constexpr float kRegenPeriod = 20.f;    // PlayScene::RegenUnit: 20000 мс
 constexpr float kQueueStep = 0.3f;      // PlayScene::RegenUnit: 300 мс между выходами
@@ -1890,6 +1891,23 @@ bool World::use_skill(int slot, int target_unit, float x, float y) {
     if (skill_needs_target(slot)) {
         Unit* t = get(target_unit);
         if (t && (t->state == State::Dead || !is_enemy_of(h->side, t->side))) return false;
+        // Свободный параметр порта: прицел смещается на самого «весомого» зверя в скоплении рядом с кликом.
+        if (!t || (t->kind != Kind::Holy && t->kind != Kind::Tower)) {
+            const float cx = t ? t->x : x, cy = t ? t->y : y;
+            auto weight = [](const Unit& e) { return float(e.max_hp) + 5.f * float(e.power); };
+            float best = -1;
+            for (auto& c : units_) {
+                if (c.removed || c.state == State::Dead || !is_enemy_of(h->side, c.side) || c.max_hp <= 0 ||
+                    (c.kind != Kind::Enemy && c.kind != Kind::Boss) || dist(c.x, c.y, cx, cy) > kAimSearch)
+                    continue;
+                float sum = 0;
+                for (auto& e : units_)
+                    if (!e.removed && e.state != State::Dead && is_enemy_of(h->side, e.side) && e.max_hp > 0 &&
+                        (e.kind == Kind::Enemy || e.kind == Kind::Boss) && dist(c.x, c.y, e.x, e.y) <= kAimCluster)
+                        sum += weight(e);
+                if (sum > best) best = sum, t = &c;
+            }
+        }
         h->skill_target = t ? t->id : -1;
         h->skill_x = t ? t->x : x;
         h->skill_y = t ? t->y : y;

@@ -336,5 +336,29 @@ func draw(canvas: Control, ui_scale: float) -> void:
 		hint = "ATTACK-MOVE: click the target point (Esc cancels)"
 	elif mode == "rally":
 		hint = "RALLY POINT: click the point (Esc cancels, Shift+B clears)"
+	# Выбор цели: мигающий прицел у курсора и надпись сверху.
+	var aiming: bool = mode != "" or (host.bar != null and host.bar.aiming >= 0)
+	Input.set_default_cursor_shape(Input.CURSOR_CROSS if aiming else Input.CURSOR_ARROW)
+	if aiming:
+		var pulse := 0.5 + 0.5 * sin(Time.get_ticks_msec() / 1000.0 * TAU * 2.0)
+		var mp: Vector2 = host.get_viewport().get_mouse_position()
+		var col2 := Color(1, 0.85, 0.2, 0.35 + 0.65 * pulse)
+		var r := (11.0 + 5.0 * pulse) * ui_scale
+		canvas.draw_arc(mp, r, 0, TAU, 28, col2, 2.0)
+		for d in [Vector2(1, 0), Vector2(-1, 0), Vector2(0, 1), Vector2(0, -1)]:
+			canvas.draw_line(mp + d * r * 0.5, mp + d * r * 1.5, col2, 2.0)
+		var title := "SELECT TARGET"
+		if mode == "defend":
+			title = "SELECT DEFENSE POINT"
+		elif mode == "attack":
+			title = "SELECT ATTACK POINT"
+		elif mode == "rally":
+			title = "SELECT RALLY POINT"
+		var fs := int(20.0 * ui_scale)
+		var w := font.get_string_size(title, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
+		var bx := Rect2((canvas.size.x - w) * 0.5 - 14.0, 8.0 * ui_scale, w + 28.0, fs + 12.0)
+		canvas.draw_rect(bx, Color(0, 0, 0, 0.6))
+		canvas.draw_string(font, bx.position + Vector2(14.0, fs + 1.0), title, HORIZONTAL_ALIGNMENT_LEFT, -1, fs,
+				Color(1, 0.85, 0.2, 0.55 + 0.45 * pulse))
 	var s := 11.0 * ui_scale
 	canvas.draw_string(font, Vector2(8, canvas.size.y - 8), hint, HORIZONTAL_ALIGNMENT_LEFT, -1, int(s), Color(1, 1, 1, 0.85))
