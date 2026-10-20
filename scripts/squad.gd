@@ -56,6 +56,11 @@ func count() -> int:
 # --- Мышь ---
 
 func press(pos: Vector2) -> void:
+	for b in _buttons():
+		if b.rect.has_point(pos):
+			_click_button(b.id)
+			_from = Vector2(-1, -1)
+			return
 	_from = pos
 	_dragging = false
 
@@ -202,6 +207,8 @@ func _apply_mode(p: Vector2) -> void:
 		return
 	if m == "attack":
 		command_ground(p, Cmd.ATTACK_MOVE)
+	elif m == "defend":
+		command_ground(p, Cmd.MOVE)
 	elif m == "rally":
 		rally = p
 		host.game.set_rally(p)
@@ -211,6 +218,41 @@ func _apply_mode(p: Vector2) -> void:
 func clear_rally() -> void:
 	rally = Vector2(-1, -1)
 	host.game.clear_rally()
+
+
+# --- Кнопки (те же приказы, что и горячие клавиши) ---
+
+const BTN_LABELS := [
+	["defend", "Defend point"], ["stand", "Defend here"], ["base", "Attack base"],
+	["attack", "Attack-move"], ["hold", "Hold fire"], ["rally", "Rally point"],
+]
+var _ui_scale := 1.0
+var _canvas_h := 0.0
+
+
+func _buttons() -> Array:
+	var out := []
+	if host == null or _canvas_h <= 0:
+		return out
+	var s := _ui_scale
+	var w := 112.0 * s
+	var h := 22.0 * s
+	var y0 := _canvas_h - 24.0 * s - BTN_LABELS.size() * (h + 3.0 * s)
+	for i in BTN_LABELS.size():
+		out.append({"id": BTN_LABELS[i][0], "label": BTN_LABELS[i][1], "rect": Rect2(8.0, y0 + i * (h + 3.0 * s), w, h)})
+	return out
+
+
+func _click_button(id: String) -> void:
+	match id:
+		"defend", "attack", "rally":
+			set_mode(id)
+		"stand":
+			command_stance(Cmd.STAND)
+		"base":
+			command_stance(Cmd.AUTO)
+		"hold":
+			command_stance(Cmd.HOLD)
 
 
 # --- Группы ---
@@ -253,7 +295,16 @@ var _last_group_t := -10.0
 
 func draw(canvas: Control, ui_scale: float) -> void:
 	prune()
+	_ui_scale = ui_scale
+	_canvas_h = canvas.size.y
 	var font := ThemeDB.fallback_font
+	for b in _buttons():
+		var on: bool = mode == b.id
+		var usable: bool = not selected.is_empty() or b.id in ["defend", "attack", "rally"]
+		canvas.draw_rect(b.rect, Color(0.95, 0.75, 0.2, 0.85) if on else Color(0.05, 0.1, 0.05, 0.7 if usable else 0.4))
+		canvas.draw_rect(b.rect, Color(1, 1, 1, 0.5 if usable else 0.2), false, 1.0)
+		canvas.draw_string(font, b.rect.position + Vector2(8.0, b.rect.size.y * 0.72), b.label, HORIZONTAL_ALIGNMENT_LEFT,
+				b.rect.size.x - 12.0, int(12.0 * ui_scale), Color(1, 1, 1, 1.0 if usable else 0.5))
 	for u in _own():
 		if not selected.has(u.id) or _behind(u):
 			continue
@@ -278,8 +329,10 @@ func draw(canvas: Control, ui_scale: float) -> void:
 		var rp: Vector2 = host.camera.unproject_position(host._to3d(rally.x, rally.y, 0))
 		canvas.draw_arc(rp, 10.0, 0, TAU, 20, Color(1, 0.8, 0.2), 2.0)
 		canvas.draw_line(rp, rp + Vector2(0, -22), Color(1, 0.8, 0.2), 2.0)
-	var hint := "Squad %d   RMB defend point   Q attack base   C defend here   E hold fire   Ctrl+RMB attack-move   B rally" % selected.size()
-	if mode == "attack":
+	var hint := "Squad %d   (RMB: defend point)" % selected.size()
+	if mode == "defend":
+		hint = "DEFEND POINT: click where the squad should stand (Esc cancels)"
+	elif mode == "attack":
 		hint = "ATTACK-MOVE: click the target point (Esc cancels)"
 	elif mode == "rally":
 		hint = "RALLY POINT: click the point (Esc cancels, Shift+B clears)"
