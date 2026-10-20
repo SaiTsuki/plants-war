@@ -12,6 +12,7 @@
 #include "pw/data.hpp"
 #include "pw/model.hpp"
 #include "pw/progress.hpp"
+#include "pw/tuning.hpp"
 #include "pw/world.hpp"
 
 #include <cstdio>
@@ -240,6 +241,41 @@ static void command_scenarios(const pw::GameData& data, pw::ResourceLibrary& res
         a.world.clear_rally();
         CHECK(!a.world.rally_set());
     }
+}
+
+static void economy_scenarios(const pw::GameData& data) {
+    if (!pw::tune::on()) return;
+    pw::tune::set(false);
+    pw::GameData orig;
+    orig.load(data.root());
+    pw::tune::set(true);
+    // Цены порта ниже оригинала, но не нулевые.
+    for (auto& [id, u] : data.units()) {
+        const pw::UnitData* o = orig.unit(id);
+        if (!o || o->cost == 0 || (u.type != "player" && u.type != "npc")) continue;
+        CHECK(u.cost >= 1 && u.cost < o->cost);
+    }
+    CHECK(data.item(1)->cost == 100 && data.prices().unit_slot[0].price == 50 && data.shop_items().back().price() == 50);
+    // Нет петли «купил листья на бирже — продал за золото»: любая продажа даёт меньше, чем стоят те же листья.
+    for (auto& g : data.shop_gold()) {
+        pw::Progress q;
+        q.gold = 1000000;
+        int leaves = g.price();  // сколько листьев отдаём
+        int cost = q.leaf_price(leaves);
+        CHECK(g.count < cost);
+        std::printf("economy: sell %d leaf -> %d gold, buying them costs %d gold\n", leaves, g.count, cost);
+    }
+    // Покупка и продажа по кругу на любых размерах лотов не даёт прибыли.
+    pw::Progress q;
+    q.gold = 100000;
+    q.leaf = 0;
+    int g0 = q.gold;
+    for (int i = 0; i < 40; ++i) {
+        for (auto& lot : data.shop_leaf()) q.buy_shop(lot);
+        for (auto& g : data.shop_gold()) q.buy_shop(g);
+        CHECK(q.gold <= g0);  // золота никогда не больше, чем было
+    }
+    std::printf("economy: buy/sell loop ends with %d gold of %d, %d leaf left\n", q.gold, g0, q.leaf);
 }
 
 static const pw::Unit* holy_of(const pw::World& w, pw::Side side) {
@@ -690,12 +726,17 @@ static void progress_scenarios(const pw::GameData& data) {
     // Повтор с худшим счётом: награда есть всегда (порт), но без дорогих leaf/sp; звёзды и рекорд не падают.
     auto again = p.settle(5, 0, m, true, 600, 0, 0, 1, 10, rng);
     CHECK(!again.first_clear && again.reward_given && again.reward_count >= 1 && again.stars == 1 && p.record(5).grade[0] == 2);
+    std::map<std::string, int> seen_repeat;
     for (int i = 0; i < 300; ++i) {
         pw::Progress q;
         q.settle(5, 0, m, true, 360, 0, 0, 0, 1, rng);
         auto rep = q.settle(5, 0, m, true, 360, 0, 0, 0, 1, rng);
-        CHECK(rep.reward_given && rep.reward_type != "leaf" && rep.reward_type != "sp" && rep.reward_count >= 1);
+        CHECK(rep.reward_given && rep.reward_count >= 1);
+        if (!pw::tune::full_repeat()) CHECK(rep.reward_type != "leaf" && rep.reward_type != "sp");  // PW_NO_TUNING: оригинал порта
+        else seen_repeat[rep.reward_type]++;
     }
+    // Порт: повтор даёт и листья, и очки (раньше только предметы и золото).
+    if (pw::tune::full_repeat()) CHECK(seen_repeat["leaf"] > 0 && seen_repeat["sp"] > 0);
     // Победа на hard открывает hell.
     p.settle(5, 1, sd.missions[1], true, 200, 0, 1, 0, 10, rng);
     CHECK(p.stage_open(5, 2) && p.clears(1) == 1 && p.normal_clears() == 1);
@@ -786,7 +827,7 @@ static void progress_scenarios(const pw::GameData& data) {
         CHECK(lots.size() == 5 && lots[0].count == 10 && lots[4].count == 500);
         int p10 = q.leaf_price(10), g0 = q.gold;
         CHECK(p10 >= 800 && p10 <= 815 && q.buy_shop(lots[0]) == "" && q.leaf == 20 && q.gold == g0 - p10);
-        CHECK(q.leaf_price(10) > p10 && q.leaf_rate() > pw::Progress::kLeafBase);
+        CHECK(q.leaf_price(10) > p10 && q.leaf_rate() > pw::tune::leaf_base());
         // Разом или по частям — одинаково (интеграл цены).
         pw::Progress m1, m2;
         m1.gold = m2.gold = 1000000;
@@ -945,6 +986,59 @@ static int run_campaign(const pw::GameData& data, pw::ResourceLibrary& res, int 
     return fails ? 1 : 0;
 }
 
+// Аудит экономики: сколько боёв (обычная сложность, повтор этапа) нужно до каждой покупки.
+//   ./build/pw_tests data economy [этап]        PW_NO_TUNING=1 — цены и награды оригинала
+static int economy_audit(const pw::GameData& data, int stage) {
+    char name[32];
+    std::snprintf(name, sizeof name, "stage_%03d", stage);
+    pw::StageData sd;
+    if (!data.load_stage(name, sd) || sd.missions.empty()) {
+        std::printf("FAIL stage %s\n", name);
+        return 1;
+    }
+    const pw::Mission& m = sd.missions[0];
+    pw::Progress p;
+    p.reset();
+    // Ожидание награды повтора: одна позиция таблицы по весам rand, количество — середина диапазона.
+    double w_all = 0, e_leaf = 0, e_sp = 0;
+    for (auto& r : m.rewards) w_all += std::max(1, r.rand);
+    bool full = pw::tune::full_repeat();
+    for (auto& r : m.rewards) {
+        double w = std::max(1, r.rand), cnt = (r.start_count + std::max(r.start_count, r.end_count)) / 2.0;
+        if (!full) cnt *= 0.5;
+        if (r.type == "leaf" && full) e_leaf += w / w_all * cnt;
+        if (r.type == "sp" && full) e_sp += w / w_all * cnt;
+    }
+    double gold = pw::Progress::stage_gold(stage, 0);
+    double rate = p.leaf_rate();
+    std::printf("economy %s%s: за бой %.0f золота, %.2f листа, %.2f очка; биржа %.0f золота/лист\n", name,
+                pw::tune::on() ? " (порт)" : " (оригинал)", gold, e_leaf, e_sp, rate);
+    // Золото-эквивалент: листья либо с реальной ценой биржи (при нулевом давлении), либо из награды.
+    auto battles = [&](bool leaf, int cost) {
+        double g = leaf ? double(p.leaf_price(cost)) : double(cost);
+        double per = gold + e_leaf * rate;
+        return g / per;
+    };
+    auto line = [&](const char* what, bool leaf, int cost) {
+        std::printf("  %-26s %6d %-4s ~ %5.1f боёв\n", what, cost, leaf ? "лист" : "зол", battles(leaf, cost));
+    };
+    for (auto& [id, u] : data.units()) {
+        if (u.type == "player" && id > 1) line(("герой " + u.name).c_str(), u.leaf, u.cost);
+        if (u.type == "npc") line(("растение " + u.name).c_str(), u.leaf, u.cost);
+    }
+    for (size_t i = 0; i < data.prices().unit_slot.size(); ++i)
+        line(("ячейка отряда " + std::to_string(i + 4)).c_str(), data.prices().unit_slot[i].leaf, data.prices().unit_slot[i].price);
+    for (auto& e : data.shop_items())
+        if (e.kind == pw::ShopKind::Sp) {
+            int c = e.price();
+            std::printf("  %-26s %6d %-4s ~ %5.1f боёв (%.1f боя на очко)\n", "5 очков характеристик", c, e.pay_leaf() ? "лист" : "зол",
+                        battles(e.pay_leaf(), c), battles(e.pay_leaf(), c) / e.count);
+        }
+    for (int id : {1, 5, 10, 12})
+        if (auto* it = data.item(id)) line(it->name.c_str(), it->leaf, it->cost);
+    return 0;
+}
+
 int main(int argc, char** argv) {
     std::string root = argc > 1 ? argv[1] : "data";
     std::string stage = argc > 2 ? argv[2] : "stage_001";
@@ -973,12 +1067,21 @@ int main(int argc, char** argv) {
     }
     CHECK(res.animation_length("leafy", "run") > 0.5f && res.animation_length("leafy", "run") < 0.6f);
 
+    if (stage == "economy") return economy_audit(data, argc > 3 ? std::atoi(argv[3]) : 10);
     ani_scenarios(root, data);
     weapon_scenarios(data, res);
     boss_scenarios(data, res);
     command_scenarios(data, res);
     skill_scenarios(data, res);
-    progress_scenarios(data);
+    {  // арифметика прогресса — на ценах оригинала (тюнинг выключен на время загрузки и прогона)
+        const bool was = pw::tune::on();
+        pw::tune::set(false);
+        pw::GameData orig;
+        CHECK(orig.load(root));
+        progress_scenarios(orig);
+        pw::tune::set(was);
+    }
+    economy_scenarios(data);
     if (stage == "campaign")
         return run_campaign(data, res, argc > 3 ? std::atoi(argv[3]) : 1, argc > 4 ? std::atoi(argv[4]) : 30,
                             argc > 5 ? std::atoi(argv[5]) : 0);

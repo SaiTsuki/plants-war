@@ -1,4 +1,5 @@
 #include "pw_game.hpp"
+#include "pw/tuning.hpp"
 #include <cmath>
 
 #include <algorithm>
@@ -604,7 +605,7 @@ Array PWGame::get_shop(const String& tab) const {
             std::string what = std::to_string(e.count) + " " + data_.text("leaf");
             // Биржа: текущий курс и его отклонение от базового.
             float rate = progress_.leaf_rate();
-            int over = int(std::lround((rate / pw::Progress::kLeafBase - 1.f) * 100.f));
+            int over = int(std::lround((rate / pw::tune::leaf_base() - 1.f) * 100.f));
             char buf[96];
             std::snprintf(buf, sizeof buf, "Exchange: 1 Leaf = %d Gold%s", int(std::lround(rate)),
                           over > 0 ? (" (+" + std::to_string(over) + "%)").c_str() : "");

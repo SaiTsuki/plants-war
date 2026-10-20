@@ -1,4 +1,5 @@
 #include "pw/data.hpp"
+#include "pw/tuning.hpp"
 
 #include <pugixml.hpp>
 
@@ -38,7 +39,7 @@ bool GameData::load(const std::string& root) {
         u.order = e.attribute("order").as_int();
         u.exp = e.attribute("exp").as_int();
         u.leaf = truthy(e.attribute("leaf"));
-        u.cost = e.attribute("cost").as_int();
+        u.cost = tune::scale(u.leaf, e.attribute("cost").as_int());
         u.normal = e.attribute("normal").as_int();
         u.hard = e.attribute("hard").as_int();
         u.hell = e.attribute("hell").as_int();
@@ -56,7 +57,7 @@ bool GameData::load(const std::string& root) {
     if (!open(doc, root + "/Data/price_list.xml", error_)) return false;
     auto prices = [&](const char* list, const char* item, std::vector<Price>& out) {
         for (auto e : doc.child("price_list").child(list).children(item))
-            out.push_back({truthy(e.attribute("leaf")), e.attribute("price").as_int()});
+            out.push_back({truthy(e.attribute("leaf")), tune::scale(truthy(e.attribute("leaf")), e.attribute("price").as_int())});
     };
     prices("unit_slot_list", "slot", prices_.unit_slot);
     prices("once_standby_list", "standby", prices_.once_standby);
@@ -77,7 +78,7 @@ bool GameData::load(const std::string& root) {
         it.id = e.attribute("id").as_int();
         it.name = e.attribute("name").as_string();
         it.leaf = std::string(e.attribute("leaf").as_string()) == "true";
-        it.cost = e.attribute("cost").as_int();
+        it.cost = tune::scale(it.leaf, e.attribute("cost").as_int());
         it.time = e.attribute("time").as_float();
         auto t = item_types.find(e.attribute("type").as_string());
         it.type = t == item_types.end() ? ItemType::None : t->second;
@@ -93,6 +94,9 @@ bool GameData::load(const std::string& root) {
             s.count = e.attribute("count").as_int();
             s.leaf = std::string(e.attribute("leaf").as_string()) == "true";
             s.cost = e.attribute("cost").as_int();
+            // Лоты PLANT POINTS дешевеют; продажа листьев (gold) — только по курсу биржи, цена в листьях та же.
+            if (s.kind == ShopKind::Sp) s.cost = tune::scale(s.leaf, s.cost);
+            if (s.kind == ShopKind::Gold) s.count = std::max(1, int(std::lround(float(s.count) * tune::sell_gold())));
             s.discount = e.attribute("discount_per").as_int();
             if (s.kind == ShopKind::Item && !(s.item = item(e.attribute("item_id").as_int()))) continue;
             out.push_back(s);

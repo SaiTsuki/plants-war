@@ -1,4 +1,5 @@
 #include "pw/progress.hpp"
+#include "pw/tuning.hpp"
 
 #include <pugixml.hpp>
 #include <algorithm>
@@ -142,7 +143,7 @@ StageOutcome Progress::settle(int s, int d, const Mission& m, bool win, float ti
         const bool repeat = !o.first_clear;
         std::vector<const Reward*> pool;
         for (const Reward& r : m.rewards)
-            if (!repeat || (r.type != "sp" && r.type != "leaf")) pool.push_back(&r);
+            if (!repeat || tune::full_repeat() || (r.type != "sp" && r.type != "leaf")) pool.push_back(&r);
         o.reward_given = true;
         if (pool.empty()) {
             o.reward_type = "gold";
@@ -160,7 +161,7 @@ StageOutcome Progress::settle(int s, int d, const Mission& m, bool win, float ti
                 }
             }
             int lo = pick->start_count, hi = std::max(pick->start_count, pick->end_count);
-            if (repeat) {
+            if (repeat && !tune::full_repeat()) {
                 const float k = 0.5f + 0.25f * float(d);
                 lo = std::max(1, int(float(lo) * k));
                 hi = std::max(lo, int(float(hi) * k));
@@ -385,11 +386,11 @@ std::string Progress::claim_achievement(const GameData& d, int id) {
 }
 
 int Progress::leaf_price(int n) const {
-    double a = std::exp(double(leaf_pressure) / kLeafScale), b = std::exp(double(leaf_pressure + n) / kLeafScale);
-    return int(std::ceil(double(kLeafBase) * kLeafScale * (b - a)));
+    double a = std::exp(double(leaf_pressure) / tune::leaf_scale()), b = std::exp(double(leaf_pressure + n) / tune::leaf_scale());
+    return int(std::ceil(double(tune::leaf_base()) * tune::leaf_scale() * (b - a)));
 }
 
-float Progress::leaf_rate() const { return kLeafBase * std::exp(leaf_pressure / kLeafScale); }
+float Progress::leaf_rate() const { return tune::leaf_base() * std::exp(leaf_pressure / tune::leaf_scale()); }
 
 int Progress::first_clear_leaf(int s, int d) {
     int base = 5 + s / 4;

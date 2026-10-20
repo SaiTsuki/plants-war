@@ -116,7 +116,7 @@ public:
     // Цена листа = kLeafBase · e^(давление / kLeafScale); давление растёт на каждый купленный лист,
     // падает на проданные (вкладка GOLD) и остывает на kMarketCool за каждый сыгранный бой.
     // Пачка стоит интеграл цены — купить разом или по листу выходит одинаково.
-    static constexpr float kLeafBase = 80.f, kLeafScale = 400.f, kMarketCool = 0.8f;
+    static constexpr float kMarketCool = 0.8f;  // kLeafBase и kLeafScale — core/include/pw/tuning.hpp (pw::tune)
     int leaf_price(int n) const;      // золото за n листьев сейчас
     float leaf_rate() const;          // золото за лист сейчас (для витрины)
     // Гарантированные листья за первую победу: 5 + стадия/4, ×1 / ×1.5 / ×2 по сложности.
