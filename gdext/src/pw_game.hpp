@@ -32,6 +32,9 @@ public:
     void order_move(const Vector2& pos);
     void order_attack(int unit_id);
     void order_hold();
+    int order_units(const PackedInt32Array& ids, int cmd, const Vector2& pos, int target);
+    void set_rally(const Vector2& pos);
+    void clear_rally();
 
     // Скиллы героя: 4 ячейки, очки навыка, прокачка, применение (по юниту или в точку).
     Array get_skills() const;

@@ -662,7 +662,11 @@ void World::spawn_queued(float dt) {
                 for (auto& u : units_) alive += u.kind == Kind::Npc && !u.removed;
                 if (alive >= kMaxNpc) break;
                 auto [x, y] = create_pos(*holy);
-                spawn_mobile(Kind::Npc, Side::Player, *d, level, x, y);
+                Unit* n = spawn_mobile(Kind::Npc, Side::Player, *d, level, x, y);
+                if (n && rally_set_) {  // точка сбора: сходятся с боем, а не бегут к чужому святилищу поодиночке
+                    n->cmd = Cmd::AttackMove, n->has_order = true;
+                    n->order_x = rally_x_, n->order_y = rally_y_;
+                }
             }
         }
     }
@@ -718,6 +722,48 @@ void World::order_hold() {
     if (h->state == State::Move) h->state = State::Idle, h->state_time = 0;
 }
 
+int World::order_units(const std::vector<int>& ids, Cmd cmd, float x, float y, int target) {
+    std::vector<Unit*> us;
+    for (int id : ids)
+        if (Unit* u = get(id); u && u->kind == Kind::Npc && u->side == Side::Player && u->state != State::Dead && !u->removed)
+            us.push_back(u);
+    if (us.empty()) return 0;
+    Unit* foe = get(target);
+    if (cmd == Cmd::Focus && (!foe || foe->state == State::Dead || !is_enemy_of(Side::Player, foe->side))) return 0;
+    // Слоты строем вокруг точки; ближайшие юниты берут ближайшие к себе слоты — группа не слипается и не перекрещивается.
+    float cx = 0, cy = 0, step = 40.f;
+    for (auto* u : us) cx += u->x, cy += u->y, step = std::max(step, u->size + 10.f);
+    cx /= float(us.size()), cy /= float(us.size());
+    int cols = int(std::ceil(std::sqrt(float(us.size())))), rows = (int(us.size()) + cols - 1) / cols;
+    std::vector<std::pair<float, float>> slots;
+    for (int r = 0; r < rows; ++r)
+        for (int c = 0; c < cols; ++c)
+            slots.push_back({x + (float(c) - float(cols - 1) * 0.5f) * step, y + (float(r) - float(rows - 1) * 0.5f) * step});
+    std::sort(slots.begin(), slots.end(), [&](auto& a, auto& b) {
+        return dist(a.first, a.second, cx, cy) < dist(b.first, b.second, cx, cy);
+    });
+    std::sort(us.begin(), us.end(), [&](Unit* a, Unit* b) { return dist(a->x, a->y, x, y) < dist(b->x, b->y, x, y); });
+    for (size_t i = 0; i < us.size(); ++i) {
+        Unit& u = *us[i];
+        auto [sx, sy] = slots[i];
+        auto [fx, fy] = foot_cell(u, sx, sy);
+        if (!grid_.area_free(fx, fy, u.foot, u.foot, u.id)) sx = x, sy = y;  // слот занят препятствием — в саму точку
+        u.cmd = cmd;
+        u.hold = cmd == Cmd::Hold;
+        u.forced_target = cmd == Cmd::Focus;
+        u.target = cmd == Cmd::Focus ? target : -1;
+        u.has_order = cmd == Cmd::Move || cmd == Cmd::AttackMove;
+        u.order_x = sx, u.order_y = sy;
+        u.repath_t = 0;
+        u.scan_t = 0;
+        if (cmd == Cmd::Hold || cmd == Cmd::Stand) {
+            u.stepping = false;
+            if (u.state == State::Move) u.state = State::Idle, u.state_time = 0;
+        }
+    }
+    return int(us.size());
+}
+
 int World::hero_exp_next() const {
     // AttackableUnit::CalcExp: ((L+2)*7)^2 - ((L+1)*7)^2 = 49 * (2L + 3).
     const Unit* h = unit(hero_);
@@ -737,6 +783,7 @@ void World::find_target(Unit& u) {
         Unit* t = get(u.target);
         if (t && t->state != State::Dead) return;
         u.forced_target = false;
+        if (u.cmd == Cmd::Focus) u.cmd = Cmd::Stand;
     }
     float radius = u.kind == Kind::Tower ? u.range + u.size : kScanRadius;
     if (u.kind == Kind::Mercenary) radius *= kMercScanMul;
@@ -747,7 +794,8 @@ void World::find_target(Unit& u) {
         float d = dist(u.x, u.y, t.x, t.y) - t.size * 0.5f;
         if (d <= radius && d < best_d) best_d = d, best = t.id;
     }
-    if (best < 0 && (u.kind == Kind::Npc || u.kind == Kind::Enemy || u.kind == Kind::Boss)) {
+    // Растение под приказом игрока (cmd != Auto) само на святилище не идёт.
+    if (best < 0 && ((u.kind == Kind::Npc && u.cmd == Cmd::Auto) || u.kind == Kind::Enemy || u.kind == Kind::Boss)) {
         // Enemy/Npc::FindTarget: нет никого рядом — идти на вражеское святилище.
         // Наёмник (Mercenary::FindTarget) святилище не ищет — держится героя.
         best = u.side == Side::Player ? enemy_holy_ : player_holy_;
@@ -1288,7 +1336,8 @@ void World::update_unit(Unit& u, float dt) {
         // Сканируют все, кроме героя с приказом, босса на пути к святилищу и наёмника, догоняющего героя.
         bool walking = (u.kind == Kind::Hero && (u.has_order || u.skill_slot >= 0)) ||
                        (u.kind == Kind::Boss && (u.boss_ai == BossAi::HealMove || u.boss_ai == BossAi::BackMove)) ||
-                       (u.kind == Kind::Mercenary && u.merc_ai == MercAi::Follow);
+                       (u.kind == Kind::Mercenary && u.merc_ai == MercAi::Follow) ||
+                       (u.kind == Kind::Npc && u.cmd == Cmd::Move);
         if (!walking) find_target(u);
     }
     Unit* t = get(u.target);
@@ -1323,6 +1372,18 @@ void World::update_unit(Unit& u, float dt) {
     if (u.kind == Kind::Hero && u.has_order) {
         MoveResult r = move_towards(u, u.order_x, u.order_y, dt);
         if (r == MoveResult::Arrived || r == MoveResult::Unreachable) {
+            u.has_order = false;
+            u.state = State::Idle;
+            u.scan_t = 0;
+        }
+        return;
+    }
+
+    // Приказ игрока растению: Move идёт без боя, AttackMove — пока цели нет; пришёл или упёрся — стоит (Stand).
+    if (u.kind == Kind::Npc && (u.cmd == Cmd::Move || (u.cmd == Cmd::AttackMove && !t))) {
+        MoveResult r = move_towards(u, u.order_x, u.order_y, dt);
+        if (r == MoveResult::Arrived || r == MoveResult::Unreachable) {
+            u.cmd = Cmd::Stand;
             u.has_order = false;
             u.state = State::Idle;
             u.scan_t = 0;

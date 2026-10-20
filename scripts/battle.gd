@@ -32,6 +32,7 @@ var shop: Control       # магазин (scripts/shop.gd)
 var items_info := {}
 var _popup_ok := Callable()
 var menu_pause := false  # пауза на время окна предметов/магазина
+var squad := preload("res://scripts/squad.gd").new()  # выделение и приказы войскам (RTS)
 var bar: Control  # полоса скиллов и предметов, окно прокачки (scripts/battle_hud.gd)
 var ui_pause: UiView  # окно паузы (pause_ui): RESUME / RESTART / MAP
 var show_debug := false
@@ -51,6 +52,8 @@ var result_shown := false
 var shot_path := ""  # --shot=путь.png --shot-at=сек: снимок экрана и выход (для проверок)
 var shot_at := 0.0
 var elapsed := 0.0
+var _squad_demo := Vector2(-1, -1)
+var _minimap_drag := false
 
 @onready var camera: Camera3D = $Camera3D
 @onready var hud: Control = $HUD
@@ -126,6 +129,9 @@ func _ready() -> void:
 		var xy := str(args.look).split(",")
 		cam_focus = Vector2(float(xy[0]), float(xy[1]))
 		follow_hero = false
+	if args.has("squad-demo"):  # --squad-demo=x,y: через 4 с выделить всех своих и отправить в точку (проверка приказов)
+		var sxy := str(args["squad-demo"]).split(",")
+		_squad_demo = Vector2(float(sxy[0]), float(sxy[1]))
 	_sync(0.0)
 	# --open=inventory|shop|upgrade|pause: окно сразу (снимки для проверки).
 	match str(args.get("open", "")):
@@ -176,6 +182,12 @@ func _process(delta: float) -> void:
 		ach_bar.poll()
 	bars.queue_redraw()
 	elapsed += delta
+	if _squad_demo.x >= 0 and elapsed >= 4.0:
+		for u in game.get_units():
+			if u.side == 0 and u.kind == "npc":
+				squad.selected[u.id] = true
+		squad.command_ground(_squad_demo, squad.Cmd.ATTACK_MOVE)
+		_squad_demo = Vector2(-1, -1)
 	if shot_path != "" and elapsed >= shot_at:
 		var path := shot_path
 		shot_path = ""
@@ -519,6 +531,10 @@ func _unit_at(screen: Vector2) -> int:
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	if (event is InputEventMouseButton or event is InputEventMouseMotion) and not (ui_popup and ui_popup.visible) \
+			and not ui_result and not (bar and bar.is_modal()) and not (ui_pause and ui_pause.visible):
+		if _minimap_input(event):
+			return
 	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
 		var hit := false
 		if ui_popup and ui_popup.visible:
@@ -536,26 +552,35 @@ func _unhandled_input(event: InputEvent) -> void:
 			if ui and ui.visible and (ui.press(event.position) if event.pressed else ui.release(event.position)):
 				hit = true
 				break
-		if hit or not event.pressed or ui_result or (bar and bar.is_modal()) or (ui_pause and ui_pause.visible):
+		if hit or ui_result or (bar and bar.is_modal()) or (ui_pause and ui_pause.visible):
+			if not event.pressed:
+				squad.cancel_drag()
+			return
+		if not event.pressed:
+			squad.release(event.position, Input.is_key_pressed(KEY_SHIFT))
 			return
 		# Скилл ждёт цель: касание — зверь или точка (PlayScene::TouchEndMain в режиме скилла).
 		if bar and bar.aiming >= 0:
 			game.use_skill(bar.aiming, _unit_at(event.position), _ground_point(event.position))
 			bar.cancel_aim()
 			return
+		# ЛКМ — выделение (клик, рамка, двойной клик); приказы — ПКМ (RTS).
+		squad.press(event.position)
+		return
 	if event is InputEventMouseButton and event.pressed:
 		match event.button_index:
-			MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT:
+			MOUSE_BUTTON_RIGHT:
+				# ПКМ: по зверю — все в фокус; по земле — атака-движение (Ctrl — идти, не отвлекаясь).
 				var target := _unit_at(event.position)
 				hold_on = false
+				squad.mode = ""
 				if target >= 0:
-					game.order_attack(target)
+					squad.command_enemy(target)
 				else:
-					var p := _ground_point(event.position)
-					if p.x >= 0:
-						game.order_move(p)
-						_spawn_marker(p)
-				follow_hero = true
+					squad.command_ground(_ground_point(event.position),
+							squad.Cmd.MOVE if Input.is_key_pressed(KEY_CTRL) else squad.Cmd.ATTACK_MOVE)
+				if squad.count() == 0:
+					follow_hero = true
 			MOUSE_BUTTON_WHEEL_UP:
 				zoom = minf(zoom * 1.1, 0.6)
 			MOUSE_BUTTON_WHEEL_DOWN:
@@ -578,6 +603,25 @@ func _unhandled_input(event: InputEvent) -> void:
 				bar.open_upgrade()
 			KEY_F1:
 				show_debug = not show_debug
+			KEY_F2, KEY_F3, KEY_F4, KEY_F5:
+				var g: int = event.keycode - KEY_F2
+				if event.ctrl_pressed:
+					squad.save_group(g)
+				else:
+					squad.recall_group(g)
+			KEY_Q:
+				squad.set_mode("attack")
+			KEY_E:
+				squad.command_stance(squad.Cmd.HOLD)
+			KEY_X:
+				squad.command_stance(squad.Cmd.STAND)
+			KEY_C:
+				squad.command_stance(squad.Cmd.AUTO)
+			KEY_B:
+				if event.shift_pressed:
+					squad.clear_rally()
+				else:
+					squad.set_mode("rally")
 			KEY_H:
 				game.train_hero(true)
 			KEY_J:
@@ -595,6 +639,9 @@ func _unhandled_input(event: InputEvent) -> void:
 				if ui_result:
 					_on_result_button("next" if ui_result.by_name.has("next") else "retry")
 			KEY_ESCAPE:
+				if squad.mode != "":
+					squad.mode = ""
+					return
 				if ui_popup and ui_popup.visible:
 					_on_popup("cancel")
 					return
@@ -723,6 +770,7 @@ func _setup_ui() -> void:
 		hud.move_child(ui_popup, -1)  # окно — над панелями боя
 	for it in game.get_items():
 		items_info[int(it.id)] = it
+	squad.setup(self)
 	bar = preload("res://scripts/battle_hud.gd").new()
 	bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	hud.add_child(bar)
@@ -983,14 +1031,82 @@ func _show_wave() -> void:
 
 
 ## Миникарта (кнопка minimap_up/down; рисунок свободный параметр порта): кадр камеры, святилища и юниты точками.
-func _draw_minimap() -> void:
+## Прямоугольник миникарты на экране и масштаб (px карты → px экрана); пусто, если она скрыта.
+func _minimap_geom() -> Dictionary:
 	if not minimap_on or ui_top == null or _map_wh == Vector2.ZERO:
-		return
+		return {}
 	var s := ui_top.ui_scale()
-	var box := 130.0 * s
+	var box := 170.0 * s
 	var k := minf(box / _map_wh.x, box / _map_wh.y)
 	var sz := _map_wh * k
 	var org := Vector2((bars.size.x - sz.x) * 0.5, 62.0 * s)
+	return {"org": org, "k": k, "rect": Rect2(org, sz)}
+
+
+## Ввод по миникарте (RTS): ЛКМ/перетаскивание — камера, ПКМ — приказ (по врагу — фокус, Ctrl — идти без боя),
+## в режимах Q/B — точка под курсором. true — событие съедено.
+func _minimap_input(event: InputEvent) -> bool:
+	var g := _minimap_geom()
+	if g.is_empty():
+		_minimap_drag = false
+		return false
+	var rect: Rect2 = g.rect
+	if event is InputEventMouseMotion:
+		if _minimap_drag:
+			_minimap_look(event.position, g)
+			return true
+		return rect.grow(3).has_point(event.position)
+	if not (event is InputEventMouseButton):
+		return false
+	if event.button_index == MOUSE_BUTTON_LEFT and not event.pressed:
+		var was := _minimap_drag
+		_minimap_drag = false
+		return was
+	if not rect.grow(3).has_point(event.position) or not event.pressed:
+		return false
+	var world: Vector2 = ((event.position - g.org) / g.k).clamp(Vector2.ZERO, _map_wh)
+	if event.button_index == MOUSE_BUTTON_LEFT:
+		if squad.mode != "":
+			squad.apply_point(world)
+		else:
+			_minimap_drag = true
+			_minimap_look(event.position, g)
+	elif event.button_index == MOUSE_BUTTON_RIGHT:
+		squad.mode = ""
+		var foe := _minimap_enemy_at(world, 12.0 / g.k)
+		if foe >= 0:
+			squad.command_enemy(foe)
+		else:
+			squad.command_ground(world, squad.Cmd.MOVE if Input.is_key_pressed(KEY_CTRL) else squad.Cmd.ATTACK_MOVE)
+	return true
+
+
+func _minimap_look(pos: Vector2, g: Dictionary) -> void:
+	cam_focus = ((pos - g.org) / g.k).clamp(Vector2.ZERO, _map_wh)
+	follow_hero = false
+
+
+func _minimap_enemy_at(world: Vector2, radius: float) -> int:
+	var best := -1
+	var best_d := radius
+	for u in game.get_units():
+		if u.side != 1 or u.state == "end" or u.kind == "prop" or int(u.max_hp) <= 0:
+			continue
+		var d := Vector2(u.x, u.y).distance_to(world)
+		if d < best_d:
+			best_d = d
+			best = u.id
+	return best
+
+
+func _draw_minimap() -> void:
+	var mm := _minimap_geom()
+	if mm.is_empty():
+		return
+	var s := ui_top.ui_scale()
+	var k: float = mm.k
+	var org: Vector2 = mm.org
+	var sz: Vector2 = _map_wh * k
 	bars.draw_rect(Rect2(org, sz).grow(3), Color(0.12, 0.08, 0.03, 0.85))
 	bars.draw_rect(Rect2(org, sz), Color(0.16, 0.3, 0.12, 0.9))
 	for u in game.get_units():
@@ -1004,6 +1120,8 @@ func _draw_minimap() -> void:
 			col = Color(1, 0.95, 0.3)
 			r = 3.0 * s
 		bars.draw_circle(org + Vector2(u.x, u.y) * k, r, col)
+		if squad.selected.has(u.id):
+			bars.draw_arc(org + Vector2(u.x, u.y) * k, r + 2.0 * s, 0, TAU, 12, Color(1, 1, 1), 1.0)
 	# Кадр камеры: углы экрана на земле.
 	var vp := bars.size
 	var pts := PackedVector2Array()
@@ -1020,6 +1138,7 @@ func _draw_minimap() -> void:
 
 func _draw_bars() -> void:
 	_draw_minimap()
+	squad.draw(bars, ui_top.ui_scale())
 	for u in game.get_units():
 		if int(u.max_hp) <= 0 or u.state == "end" or u.kind == "prop":
 			continue

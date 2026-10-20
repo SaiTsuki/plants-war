@@ -154,6 +154,21 @@ void PWGame::order_hold() {
     if (world_) world_->order_hold();
 }
 
+int PWGame::order_units(const PackedInt32Array& ids, int cmd, const Vector2& pos, int target) {
+    if (!world_ || cmd < 0 || cmd > int(pw::Cmd::Focus)) return 0;
+    std::vector<int> v;
+    for (int i = 0; i < ids.size(); ++i) v.push_back(ids[i]);
+    return world_->order_units(v, pw::Cmd(cmd), pos.x, pos.y, target);
+}
+
+void PWGame::set_rally(const Vector2& pos) {
+    if (world_) world_->set_rally(pos.x, pos.y);
+}
+
+void PWGame::clear_rally() {
+    if (world_) world_->clear_rally();
+}
+
 void PWGame::order_attack(int unit_id) {
     if (world_) world_->order_attack(unit_id);
 }
@@ -183,6 +198,10 @@ Array PWGame::get_units() const {
         d["max_mp"] = u.max_mp;
         d["level"] = u.level;
         d["target"] = u.target;
+        d["size"] = u.size;
+        d["cmd"] = int(u.cmd);
+        d["order_x"] = u.order_x;
+        d["order_y"] = u.order_y;
         // Эффекты баффов (Unit::AddBuff); при гибели снимаются (Unit::RemoveAllBuffEffect).
         PackedStringArray effects;
         if (u.state != pw::State::Dead)
@@ -735,6 +754,9 @@ void PWGame::_bind_methods() {
     ClassDB::bind_method(D_METHOD("order_move", "pos"), &PWGame::order_move);
     ClassDB::bind_method(D_METHOD("order_attack", "unit_id"), &PWGame::order_attack);
     ClassDB::bind_method(D_METHOD("order_hold"), &PWGame::order_hold);
+    ClassDB::bind_method(D_METHOD("order_units", "ids", "cmd", "pos", "target"), &PWGame::order_units, DEFVAL(-1));
+    ClassDB::bind_method(D_METHOD("set_rally", "pos"), &PWGame::set_rally);
+    ClassDB::bind_method(D_METHOD("clear_rally"), &PWGame::clear_rally);
     ClassDB::bind_method(D_METHOD("get_skills"), &PWGame::get_skills);
     ClassDB::bind_method(D_METHOD("get_skill_points"), &PWGame::get_skill_points);
     ClassDB::bind_method(D_METHOD("learn_skill", "slot"), &PWGame::learn_skill);

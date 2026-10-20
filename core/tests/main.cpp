@@ -5,6 +5,7 @@
 #include <cmath>
 #include <map>
 #include <random>
+#include <set>
 #include <vector>
 #include "pw/ani.hpp"
 #include "pw/bot.hpp"
@@ -170,6 +171,75 @@ static void doom(pw::World& w, int id) {
     pw::Unit* u = w.mutable_unit(id);
     u->heal_hp = u->base.heal_hp = -1000000;
     u->regen_t = 1.f;
+}
+
+static void command_scenarios(const pw::GameData& data, pw::ResourceLibrary& res) {
+    // RTS-приказы растениям (свободный параметр порта).
+    auto spawn = [](Arena& a, float dx, float dy) { return a.world.spawn("leafblower", pw::Side::Player, 1, a.cx + dx, a.cy + dy); };
+    {  // Move группой: все приходят строем в разные точки, потом стоят (Stand), без святилища
+        Arena a(data, res);
+        std::vector<int> ids;
+        for (int i = 0; i < 6; ++i) ids.push_back(spawn(a, -100 + (i % 3) * 30.f, (i / 3) * 30.f));
+        CHECK(a.world.order_units(ids, pw::Cmd::Move, a.cx + 100, a.cy) == 6);
+        a.run(12.f);
+        std::set<std::pair<int, int>> cells;
+        bool all_near = true, all_stand = true;
+        for (int id : ids) {
+            const pw::Unit* u = a.world.unit(id);
+            all_near &= std::hypot(u->x - (a.cx + 100), u->y - a.cy) < 110.f;
+            all_stand &= u->cmd == pw::Cmd::Stand;
+            cells.insert({int(u->x / 16), int(u->y / 16)});
+        }
+        CHECK(all_near && all_stand && cells.size() == 6);
+        std::printf("order move: 6 units arrived in formation (%zu distinct cells)\n", cells.size());
+    }
+    {  // Stand: растение стоит, а не идёт на вражеское святилище; Auto возвращает автономию
+        Arena a(data, res);
+        int id = spawn(a, 0, 0);
+        a.world.order_units({id}, pw::Cmd::Stand, a.cx, a.cy);
+        a.run(6.f);
+        const pw::Unit* u = a.world.unit(id);
+        CHECK(std::hypot(u->x - a.cx, u->y - a.cy) < 20.f);
+        a.world.order_units({id}, pw::Cmd::Auto, 0, 0);
+        a.run(4.f);
+        u = a.world.unit(id);
+        CHECK(std::hypot(u->x - a.cx, u->y - a.cy) > 40.f);
+    }
+    {  // Hold не преследует цель вне досягаемости; Focus идёт к дальней цели, мимо ближней
+        Arena a(data, res);
+        int id = spawn(a, 0, 0);
+        int d = a.dummy(140, 0);
+        a.world.order_units({id}, pw::Cmd::Hold, a.cx, a.cy);
+        a.run(5.f);
+        CHECK(a.lost(d) == 0 && std::hypot(a.world.unit(id)->x - a.cx, a.world.unit(id)->y - a.cy) < 5.f);
+        int far = a.dummy(-160, 0);
+        a.world.order_units({id}, pw::Cmd::Focus, 0, 0, far);
+        a.run(8.f);
+        CHECK(a.lost(far) > 0 && a.lost(d) == 0);
+        std::printf("order hold/focus: hold idle, focus hit far dummy for %d\n", a.lost(far));
+    }
+    {  // AttackMove дерётся по пути, Move идёт мимо
+        Arena a(data, res);
+        int id = spawn(a, -60, 0);
+        int d = a.dummy(0, 0);
+        a.world.order_units({id}, pw::Cmd::AttackMove, a.cx + 200, a.cy);
+        a.run(6.f);
+        CHECK(a.lost(d) > 0);
+        Arena b(data, res);
+        int id2 = spawn(b, -60, 0);
+        int d2 = b.dummy(0, 0);
+        b.world.order_units({id2}, pw::Cmd::Move, b.cx + 200, b.cy);
+        b.run(6.f);
+        CHECK(b.lost(d2) == 0);
+        std::printf("order attack-move: dummy -%d, move: -%d\n", a.lost(d), b.lost(d2));
+    }
+    {  // точка сбора
+        Arena a(data, res);
+        a.world.set_rally(a.cx, a.cy);
+        CHECK(a.world.rally_set());
+        a.world.clear_rally();
+        CHECK(!a.world.rally_set());
+    }
 }
 
 static const pw::Unit* holy_of(const pw::World& w, pw::Side side) {
@@ -906,6 +976,7 @@ int main(int argc, char** argv) {
     ani_scenarios(root, data);
     weapon_scenarios(data, res);
     boss_scenarios(data, res);
+    command_scenarios(data, res);
     skill_scenarios(data, res);
     progress_scenarios(data);
     if (stage == "campaign")

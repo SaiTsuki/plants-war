@@ -44,6 +44,9 @@ struct Stats {
 enum class MoveResult { Moving, Waiting, Arrived, Unreachable };
 
 // Фазы применения скилла героем (Hero::Update, команда 3 и статусы 6/7/9/8).
+// Приказ игрока своему юниту (RTS-управление, свободный параметр порта: в оригинале растения автономны).
+enum class Cmd { Auto, Move, AttackMove, Stand, Hold, Focus };
+
 enum class SkillPhase { None, Approach, Prep, Cast, Channel, End };
 
 // Ячейка скилла героя (SKILL_TRAY в PlayManager+0xa0): скилл, уровень 0..3, перезарядка.
@@ -94,6 +97,7 @@ struct Unit {
     float order_x = 0, order_y = 0;
     bool hold = false;           // кнопка HOLD (Hero::SetCommand(5)): стоит на месте, бьёт только в досягаемости
     bool forced_target = false;  // герой атакует указанную цель, а не ближайшую
+    Cmd cmd = Cmd::Auto;         // приказ игрока своему растению (Kind::Npc); Auto — автономия оригинала
 
     std::vector<std::pair<float, float>> path;  // дальний путь (AStar +0x138): точки по препятствиям карты
     size_t path_i = 0;
@@ -217,6 +221,12 @@ public:
     void order_move(float x, float y);
     void order_attack(int unit_id);
     void order_hold();  // PlayScene::TouchEnd "hold": Hero::SetCommand(5)
+    // RTS-приказы растениям игрока (свободный параметр порта). Точки группы раскладываются сеткой вокруг (x, y).
+    // Auto возвращает автономию; target нужен Focus. Возвращает число юнитов, принявших приказ.
+    int order_units(const std::vector<int>& ids, Cmd cmd, float x, float y, int target = -1);
+    void set_rally(float x, float y) { rally_set_ = true, rally_x_ = x, rally_y_ = y; }
+    void clear_rally() { rally_set_ = false; }
+    bool rally_set() const { return rally_set_; }
 
     const std::vector<Unit>& units() const { return units_; }
     const std::vector<Projectile>& projectiles() const { return projectiles_; }
@@ -283,6 +293,8 @@ private:
     void update_boss_regen(float dt);
     void give_boss_exp(const Unit& dead);
     bool in_reach(const Unit& u, const Unit& t) const;
+    bool rally_set_ = false;
+    float rally_x_ = 0, rally_y_ = 0;
     std::pair<float, float> approach_point(const Unit& u, float tx, float ty, float stop) const;
     MoveResult move_towards(Unit& u, float gx, float gy, float dt);
     std::pair<int, int> foot_cell(const Unit& u, float x, float y) const;  // Unit::CalcDetailPos
