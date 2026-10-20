@@ -9,6 +9,7 @@ namespace pw {
 namespace {
 
 constexpr float kScanPeriod = 0.5f;     // AttackableUnit::Scan: 500 мс
+constexpr float kGuardLeash = 150.f;     // свободный параметр порта: оборона точки — цель не дальше этого (+дальность) от якоря
 constexpr float kScanRadius = 300.f;    // Unit::UpdateUnitData: радиус поиска целей
 constexpr float kRegenPeriod = 20.f;    // PlayScene::RegenUnit: 20000 мс
 constexpr float kQueueStep = 0.3f;      // PlayScene::RegenUnit: 300 мс между выходами
@@ -791,6 +792,7 @@ int World::order_units(const std::vector<int>& ids, Cmd cmd, float x, float y, i
     for (size_t i = 0; i < us.size(); ++i) {
         Unit& u = *us[i];
         auto [sx, sy] = slots[i];
+        if (cmd == Cmd::Stand || cmd == Cmd::Hold) sx = u.x, sy = u.y;  // стойка без точки: якорь там, где стоит
         auto [fx, fy] = foot_cell(u, sx, sy);
         if (!grid_.area_free(fx, fy, u.foot, u.foot, u.id)) sx = x, sy = y;  // слот занят препятствием — в саму точку
         u.cmd = cmd;
@@ -835,12 +837,14 @@ void World::find_target(Unit& u) {
     const bool smart = u.kind == Kind::Enemy && u.role != 0 && tune::roles();
     if (smart && (u.role & RoleFlank)) radius *= kFlankScan;
     if (smart && (u.role & RoleHunt)) radius *= kHuntScan;
+    const bool guard = u.kind == Kind::Npc && u.cmd == Cmd::Stand;  // оборона точки: не гоняться за зверями
     int best = -1;
     float best_d = 1e9f;
     for (auto& t : units_) {
         if (t.removed || t.state == State::Dead || !is_enemy_of(u.side, t.side) || t.max_hp <= 0) continue;
         float d = dist(u.x, u.y, t.x, t.y) - t.size * 0.5f;
         if (d > radius) continue;
+        if (guard && dist(u.order_x, u.order_y, t.x, t.y) > kGuardLeash + u.range + t.size * 0.5f) continue;
         float score = d;
         if (smart) {
             // Флангеры выбирают слабых (по доле HP) и стрелков; охотники — героя.
@@ -1689,6 +1693,11 @@ void World::update_unit(Unit& u, float dt) {
             return;
         }
     }
+    if (t && u.kind == Kind::Npc && u.cmd == Cmd::Stand && !in_reach(u, *t) &&
+        dist(u.order_x, u.order_y, t->x, t->y) > kGuardLeash + u.range + t->size * 0.5f) {
+        u.target = -1;
+        t = nullptr;
+    }
     if (t) {
         if (in_reach(u, *t)) {
             u.dir = std::atan2(t->y - u.y, t->x - u.x);
@@ -1708,6 +1717,12 @@ void World::update_unit(Unit& u, float dt) {
             move_towards(u, t->x, t->y, dt);
             return;
         }
+    }
+    // Оборона точки: без цели возвращается на своё место в строю.
+    if (!t && u.kind == Kind::Npc && u.cmd == Cmd::Stand && u.movable && dist(u.x, u.y, u.order_x, u.order_y) > 24.f) {
+        MoveResult r = move_towards(u, u.order_x, u.order_y, dt);
+        if (r == MoveResult::Arrived || r == MoveResult::Unreachable) u.state = State::Idle;
+        return;
     }
     // Цель миссии: автономный юнит без цели идёт к её точке и стоит, дойдя (Capture, Escort, Survive).
     if (!t && u.movable && !u.hold && !u.caravan && ((u.kind == Kind::Npc && u.cmd == Cmd::Auto) || u.kind == Kind::Enemy)) {

@@ -573,7 +573,7 @@ func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventMouseButton and event.pressed:
 		match event.button_index:
 			MOUSE_BUTTON_RIGHT:
-				# ПКМ: по зверю — все в фокус; по земле — атака-движение (Ctrl — идти, не отвлекаясь).
+				# ПКМ: по зверю — фокус; по земле — встать там в оборону, в бой не лезть (Ctrl — атака-движение).
 				var target := _unit_at(event.position)
 				hold_on = false
 				squad.mode = ""
@@ -581,7 +581,7 @@ func _unhandled_input(event: InputEvent) -> void:
 					squad.command_enemy(target)
 				else:
 					squad.command_ground(_ground_point(event.position),
-							squad.Cmd.MOVE if Input.is_key_pressed(KEY_CTRL) else squad.Cmd.ATTACK_MOVE)
+							squad.Cmd.ATTACK_MOVE if Input.is_key_pressed(KEY_CTRL) else squad.Cmd.MOVE)
 				if squad.count() == 0:
 					follow_hero = true
 			MOUSE_BUTTON_WHEEL_UP:
@@ -613,13 +613,13 @@ func _unhandled_input(event: InputEvent) -> void:
 				else:
 					squad.recall_group(g)
 			KEY_Q:
-				squad.set_mode("attack")
+				squad.command_stance(squad.Cmd.AUTO)  # атаковать базу
 			KEY_E:
 				squad.command_stance(squad.Cmd.HOLD)
 			KEY_X:
 				squad.command_stance(squad.Cmd.STAND)
 			KEY_C:
-				squad.command_stance(squad.Cmd.AUTO)
+				squad.command_stance(squad.Cmd.STAND)  # держать оборону на месте
 			KEY_B:
 				if event.shift_pressed:
 					squad.clear_rally()
@@ -1082,7 +1082,7 @@ func _minimap_input(event: InputEvent) -> bool:
 		if foe >= 0:
 			squad.command_enemy(foe)
 		else:
-			squad.command_ground(world, squad.Cmd.MOVE if Input.is_key_pressed(KEY_CTRL) else squad.Cmd.ATTACK_MOVE)
+			squad.command_ground(world, squad.Cmd.ATTACK_MOVE if Input.is_key_pressed(KEY_CTRL) else squad.Cmd.MOVE)
 	return true
 
 

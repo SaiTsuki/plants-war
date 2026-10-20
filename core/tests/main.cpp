@@ -208,6 +208,17 @@ static void command_scenarios(const pw::GameData& data, pw::ResourceLibrary& res
         u = a.world.unit(id);
         CHECK(std::hypot(u->x - a.cx, u->y - a.cy) > 40.f);
     }
+    {  // Оборона точки: далёкая цель (за поводком) не заманивает, ближняя бьётся, потом возврат на место
+        Arena a(data, res);
+        int id = spawn(a, 0, 0);
+        int far = a.dummy(320, 0);
+        a.world.order_units({id}, pw::Cmd::Stand, a.cx, a.cy);
+        a.run(6.f);
+        CHECK(a.lost(far) == 0 && std::hypot(a.world.unit(id)->x - a.cx, a.world.unit(id)->y - a.cy) < 20.f);
+        int near = a.dummy(60, 0);
+        a.run(6.f);
+        CHECK(a.lost(near) > 0 && std::hypot(a.world.unit(id)->x - a.cx, a.world.unit(id)->y - a.cy) < 40.f);
+    }
     {  // Hold не преследует цель вне досягаемости; Focus идёт к дальней цели, мимо ближней
         Arena a(data, res);
         int id = spawn(a, 0, 0);

@@ -278,7 +278,7 @@ func draw(canvas: Control, ui_scale: float) -> void:
 		var rp: Vector2 = host.camera.unproject_position(host._to3d(rally.x, rally.y, 0))
 		canvas.draw_arc(rp, 10.0, 0, TAU, 20, Color(1, 0.8, 0.2), 2.0)
 		canvas.draw_line(rp, rp + Vector2(0, -22), Color(1, 0.8, 0.2), 2.0)
-	var hint := "Squad %d   Q attack-move   E hold   X stand   C auto   B rally   F2-F5 groups" % selected.size()
+	var hint := "Squad %d   RMB defend point   Q attack base   C defend here   E hold fire   Ctrl+RMB attack-move   B rally" % selected.size()
 	if mode == "attack":
 		hint = "ATTACK-MOVE: click the target point (Esc cancels)"
 	elif mode == "rally":
