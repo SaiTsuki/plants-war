@@ -200,6 +200,7 @@ Array PWGame::get_units() const {
         d["level"] = u.level;
         d["target"] = u.target;
         d["size"] = u.size;
+        d["caravan"] = u.caravan;
         d["cmd"] = int(u.cmd);
         d["order_x"] = u.order_x;
         d["order_y"] = u.order_y;
@@ -303,6 +304,31 @@ Dictionary PWGame::get_status() const {
     d["boss_level"] = boss && boss->state != pw::State::Dead ? boss->level : 0;
     d["boss_respawn"] = world_->boss_respawn();
     d["boss_kills"] = world_->boss_kills();
+    return d;
+}
+
+Dictionary PWGame::get_objective() const {
+    // Цель миссии для HUD: тип, цель по времени/счёту, прогресс, точки захвата, караван и флаг.
+    Dictionary d;
+    d["type"] = "destroy";
+    if (!world_) return d;
+    const pw::Objective& o = world_->stage().objective;
+    static const char* const kNames[] = {"destroy", "survive", "boss", "capture", "escort"};
+    d["type"] = kNames[int(o.type)];
+    d["time"] = o.time;
+    d["count"] = o.count;
+    d["progress"] = world_->objective_progress();
+    d["boss_kills"] = world_->boss_kills();
+    Array pts;
+    for (auto& p : world_->cap_points()) {
+        Dictionary q;
+        q["x"] = p.x, q["y"] = p.y, q["r"] = p.r, q["owner"] = p.owner;
+        pts.push_back(q);
+    }
+    d["points"] = pts;
+    d["caravan"] = world_->caravan_id();
+    d["dest_x"] = world_->dest_x();
+    d["dest_y"] = world_->dest_y();
     return d;
 }
 
@@ -754,6 +780,7 @@ void PWGame::_bind_methods() {
     ClassDB::bind_method(D_METHOD("get_autoplay"), &PWGame::get_autoplay);
     ClassDB::bind_method(D_METHOD("order_move", "pos"), &PWGame::order_move);
     ClassDB::bind_method(D_METHOD("order_attack", "unit_id"), &PWGame::order_attack);
+    ClassDB::bind_method(D_METHOD("get_objective"), &PWGame::get_objective);
     ClassDB::bind_method(D_METHOD("order_hold"), &PWGame::order_hold);
     ClassDB::bind_method(D_METHOD("order_units", "ids", "cmd", "pos", "target"), &PWGame::order_units, DEFVAL(-1));
     ClassDB::bind_method(D_METHOD("set_rally", "pos"), &PWGame::set_rally);

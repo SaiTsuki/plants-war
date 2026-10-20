@@ -97,6 +97,7 @@ struct Unit {
     float order_x = 0, order_y = 0;
     bool hold = false;           // кнопка HOLD (Hero::SetCommand(5)): стоит на месте, бьёт только в досягаемости
     bool forced_target = false;  // герой атакует указанную цель, а не ближайшую
+    bool caravan = false;        // караван миссии Escort: идёт сам, игрок им не командует
     Cmd cmd = Cmd::Auto;         // приказ игрока своему растению (Kind::Npc); Auto — автономия оригинала
 
     std::vector<std::pair<float, float>> path;  // дальний путь (AStar +0x138): точки по препятствиям карты
@@ -224,6 +225,16 @@ public:
     // RTS-приказы растениям игрока (свободный параметр порта). Точки группы раскладываются сеткой вокруг (x, y).
     // Auto возвращает автономию; target нужен Focus. Возвращает число юнитов, принявших приказ.
     int order_units(const std::vector<int>& ids, Cmd cmd, float x, float y, int target = -1);
+    // --- Цель миссии (stage().objective). ---
+    struct CapPoint {
+        float x = 0, y = 0, r = 110;
+        int owner = -1;  // -1 никто, 0 игрок, 1 звери
+    };
+    const std::vector<CapPoint>& cap_points() const { return points_; }
+    float objective_progress() const { return obj_t_; }  // Survive/Capture: накоплено секунд
+    int caravan_id() const { return caravan_; }
+    float dest_x() const { return dest_x_; }
+    float dest_y() const { return dest_y_; }
     void set_rally(float x, float y) { rally_set_ = true, rally_x_ = x, rally_y_ = y; }
     void clear_rally() { rally_set_ = false; }
     bool rally_set() const { return rally_set_; }
@@ -293,6 +304,14 @@ private:
     void update_boss_regen(float dt);
     void give_boss_exp(const Unit& dead);
     bool in_reach(const Unit& u, const Unit& t) const;
+    std::vector<CapPoint> points_;
+    float obj_t_ = 0, dest_x_ = 0, dest_y_ = 0;
+    int caravan_ = -1;
+    void setup_objective();
+    void update_objective(float dt);
+    // Куда идёт автономное растение/зверь вместо святилища (Capture, Escort, Survive); false — как в оригинале.
+    bool objective_goal(const Unit& u, float& x, float& y, float& stop) const;
+    bool holy_immortal() const { return setup_.infinity || stage_.objective.type != ObjType::Destroy; }
     bool rally_set_ = false;
     float rally_x_ = 0, rally_y_ = 0;
     std::pair<float, float> approach_point(const Unit& u, float tx, float ty, float stop) const;

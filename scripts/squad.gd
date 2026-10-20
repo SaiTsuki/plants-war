@@ -27,7 +27,7 @@ func setup(battle: Node3D) -> void:
 func _own() -> Array:
 	var out := []
 	for u in host.game.get_units():
-		if u.side == PLAYER_SIDE and (u.kind == "npc" or u.kind == "hero") and u.state != "end" and u.state != "dead":
+		if u.side == PLAYER_SIDE and (u.kind == "npc" or u.kind == "hero") and not u.caravan and u.state != "end" and u.state != "dead":
 			out.append(u)
 	return out
 

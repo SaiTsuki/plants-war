@@ -124,8 +124,20 @@ struct Mission {
     int grade1 = 0, grade2 = 0;
 };
 
+// Цель миссии (свободный параметр порта: в оригинале всегда «снести святилище зверей»).
+// Survive — продержаться time с (святилище зверей неуязвимо); Capture — владеть большинством точек между святилищами
+// суммарно time с; Escort — довести караван до флага; Boss — убить босса count раз.
+enum class ObjType { Destroy, Survive, Boss, Capture, Escort };
+struct Objective {
+    ObjType type = ObjType::Destroy;
+    float time = 0;  // Survive/Capture: секунд
+    int count = 0;   // Boss: убийств
+    int points = 0;  // Capture: число точек
+};
+
 struct StageData {
     std::string map;
+    Objective objective;
     int unit_point = 0;
     int start_level = 1;
     std::vector<Mission> missions;  // по сложности: normal, hard, hell

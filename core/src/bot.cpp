@@ -104,6 +104,32 @@ void HeroBot::update(World& w, float dt) {
         return;
     }
 
+    // 3a. Цель миссии: Capture — на ближайшую чужую точку, Escort — к каравану, Survive — к своему святилищу.
+    switch (w.stage().objective.type) {
+    case ObjType::Capture: {
+        const World::CapPoint* pt = nullptr;
+        float pd = 1e9f;
+        for (auto& c : w.cap_points())
+            if (c.owner != 0 && dist(h->x, h->y, c.x, c.y) < pd) pd = dist(h->x, h->y, c.x, c.y), pt = &c;
+        if (!pt)
+            for (auto& c : w.cap_points())
+                if (dist(h->x, h->y, c.x, c.y) < pd) pd = dist(h->x, h->y, c.x, c.y), pt = &c;
+        if (pt) go(pt->x, pt->y);
+        return;
+    }
+    case ObjType::Escort:
+        if (const Unit* c = w.unit(w.caravan_id()); c && alive(*c)) {
+            go(c->x + fx * 40.f, c->y + fy * 40.f);  // чуть впереди каравана — встречать зверей
+            return;
+        }
+        break;
+    case ObjType::Survive:
+        go(home_x + fx * 80.f, home_y + fy * 80.f);
+        return;
+    default:
+        break;
+    }
+
     // 3. Целей нет: идти за линией фронта — за самым продвинувшимся союзником.
     const Unit* front = nullptr;
     float front_d = 1e9f;

@@ -278,6 +278,100 @@ static void economy_scenarios(const pw::GameData& data) {
     std::printf("economy: buy/sell loop ends with %d gold of %d, %d leaf left\n", q.gold, g0, q.leaf);
 }
 
+static void objective_scenarios(const pw::GameData& data, pw::ResourceLibrary& res) {
+    if (!pw::tune::objectives()) return;  // PW_NO_OBJECTIVES / PW_NO_TUNING: цели порта выключены
+    const float dt = 1.f / 30.f;
+    auto holy_hp = [](const pw::World& w, pw::Side side) {
+        for (auto& u : w.units())
+            if (u.kind == pw::Kind::Holy && u.side == side) return u.hp;
+        return -1;
+    };
+    {  // этапы 1..19 — как в оригинале; с 20-го цели по кругу
+        pw::StageData sd;
+        CHECK(data.load_stage("stage_019", sd) && sd.objective.type == pw::ObjType::Destroy);
+        std::vector<pw::ObjType> got;
+        for (int n = 20; n < 26; ++n) {
+            char nm[16];
+            std::snprintf(nm, sizeof nm, "stage_%03d", n);
+            CHECK(data.load_stage(nm, sd));
+            got.push_back(sd.objective.type);
+        }
+        using T = pw::ObjType;
+        CHECK((got == std::vector<T>{T::Survive, T::Capture, T::Destroy, T::Escort, T::Boss, T::Capture}));
+    }
+    {  // Survive: победа по таймеру, святилище зверей неуязвимо
+        Arena a(data, res, "stage_020");
+        a.world.spawn("leafblower", pw::Side::Player, 30, 1072 - 130, 400);
+        int hp0 = holy_hp(a.world, pw::Side::Enemy);
+        a.run(20.f);
+        CHECK(holy_hp(a.world, pw::Side::Enemy) == hp0 && a.world.result() == 0);
+        for (float t = 0; t < 200.f && a.world.result() == 0; t += dt) a.world.step(dt);
+        CHECK(a.world.result() == 1 && a.world.time() >= 180.f && a.world.time() < 182.f);
+        std::printf("objective survive: won at %.1f s\n", a.world.time());
+    }
+    {  // Capture: владение большинством точек копит прогресс; без точек он не растёт
+        Arena a(data, res, "stage_021");
+        CHECK(a.world.cap_points().size() == 3 && a.world.stage().objective.type == pw::ObjType::Capture);
+        a.run(10.f);
+        CHECK(a.world.objective_progress() == 0.f);
+        for (int i = 0; i < 2; ++i) {
+            auto& p = a.world.cap_points()[i];
+            int id = a.world.spawn("leafblower", pw::Side::Player, 5, p.x, p.y);
+            a.world.mutable_unit(id)->movable = false;
+        }
+        a.run(5.f);
+        CHECK(a.world.objective_progress() > 3.f && a.world.cap_points()[0].owner == 0 && a.world.cap_points()[2].owner == -1);
+        for (float t = 0; t < 70.f && a.world.result() == 0; t += dt) a.world.step(dt);
+        CHECK(a.world.result() == 1);
+        std::printf("objective capture: won at %.1f s\n", a.world.time());
+    }
+    {  // Escort: караван доходит до флага сам; гибель каравана — поражение
+        Arena a(data, res, "stage_023");
+        CHECK(a.world.caravan_id() >= 0);
+        const pw::Unit* c = a.world.unit(a.world.caravan_id());
+        CHECK(c && c->caravan && c->state != pw::State::Dead);
+        for (float t = 0; t < 200.f && a.world.result() == 0; t += dt) a.world.step(dt);
+        CHECK(a.world.result() == 1);
+        std::printf("objective escort: arrived at %.1f s\n", a.world.time());
+        Arena b(data, res, "stage_023");
+        pw::Unit* m = b.world.mutable_unit(b.world.caravan_id());
+        m->hp = 1;
+        b.world.spawn("babybear", pw::Side::Enemy, 20, m->x + 30, m->y);
+        b.run(10.f);
+        CHECK(b.world.result() == -1);
+        // Звери рядом — караван стоит.
+        Arena d(data, res, "stage_023");
+        int foe = d.world.spawn("babybear", pw::Side::Enemy, 1, d.world.unit(d.world.caravan_id())->x + 120, d.world.unit(d.world.caravan_id())->y);
+        d.world.mutable_unit(foe)->attackable = d.world.mutable_unit(foe)->movable = false;
+        float x0 = d.world.unit(d.world.caravan_id())->x;
+        d.run(3.f);
+        CHECK(std::fabs(d.world.unit(d.world.caravan_id())->x - x0) < 40.f);
+        // Приказы войскам караван не принимают.
+        CHECK(d.world.order_units({d.world.caravan_id()}, pw::Cmd::Stand, 0, 0) == 0);
+    }
+    {  // Boss: победа после убийства босса count раз; святилище зверей неуязвимо
+        Arena a(data, res, "stage_024");
+        CHECK(a.world.stage().objective.type == pw::ObjType::Boss && a.world.stage().objective.count == 2);
+        for (int k = 0; k < 2 && a.world.result() == 0; ++k) {
+            int id = -1;  // труп прошлого босса убирается не сразу
+            for (float t = 0; t < 15.f && id < 0; t += dt) {
+                id = a.world.regen_boss();
+                if (id < 0) a.world.step(dt);
+            }
+            CHECK(id >= 0);
+            pw::Unit* b = a.world.mutable_unit(id);
+            if (!b) break;
+            b->hp = 1;
+            a.world.spawn("leafblower", pw::Side::Player, 40, b->x - 60, b->y);
+            for (float t = 0; t < 30.f && a.world.boss_kills() < k + 1; t += dt) a.world.step(dt);
+            CHECK(a.world.boss_kills() == k + 1);
+            if (k == 0) CHECK(a.world.result() == 0);
+        }
+        a.world.step(dt);
+        CHECK(a.world.result() == 1);
+    }
+}
+
 static const pw::Unit* holy_of(const pw::World& w, pw::Side side) {
     for (auto& u : w.units())
         if (u.kind == pw::Kind::Holy && u.side == side) return &u;
@@ -951,6 +1045,7 @@ static int run_campaign(const pw::GameData& data, pw::ResourceLibrary& res, int 
                 }
             if (trace && (trace_t += dt) >= 10.f) {
                 trace_t = 0;
+                if (const pw::Unit* cv = world.unit(world.caravan_id())) std::printf("  caravan (%.0f,%.0f) hp %d/%d cmd %d dest (%.0f,%.0f)\n", cv->x, cv->y, cv->hp, cv->max_hp, int(cv->cmd), world.dest_x(), world.dest_y());
                 int npc = 0, enemy = 0, ptw = 0, etw = 0, php = 0, ehp = 0;
                 const pw::Unit* h = world.unit(world.hero_id());
                 for (auto& u : world.units()) {
@@ -1072,6 +1167,7 @@ int main(int argc, char** argv) {
     weapon_scenarios(data, res);
     boss_scenarios(data, res);
     command_scenarios(data, res);
+    objective_scenarios(data, res);
     skill_scenarios(data, res);
     {  // арифметика прогресса — на ценах оригинала (тюнинг выключен на время загрузки и прогона)
         const bool was = pw::tune::on();

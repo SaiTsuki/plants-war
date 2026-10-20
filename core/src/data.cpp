@@ -1,4 +1,5 @@
 #include "pw/data.hpp"
+#include "pw/progress.hpp"
 #include "pw/tuning.hpp"
 
 #include <pugixml.hpp>
@@ -322,6 +323,33 @@ std::string GameData::text(const std::string& id, const std::string& lang) const
     return jt->second;
 }
 
+// Цель этапа порта: с 20-го по кругу Survive, Capture, Destroy, Escort, Boss, Capture. Оценка (звёзды) считается от
+// Progress::stage_score по «нормативному» времени цели: 3 звезды — уложиться в норму без смертей героя.
+static void apply_port_objective(const std::string& file, StageData& out) {
+    int n = 0;
+    if (std::sscanf(file.c_str(), "stage_%d", &n) != 1 || n < tune::first_objective_stage()) return;
+    if (!tune::objectives()) return;
+    static const ObjType kCycle[] = {ObjType::Survive, ObjType::Capture, ObjType::Destroy,
+                                     ObjType::Escort,  ObjType::Boss,    ObjType::Capture};
+    int k = (n - tune::first_objective_stage()) % 6, grow = std::min(n - tune::first_objective_stage(), 40);
+    Objective o;
+    o.type = kCycle[k];
+    float par = 0;
+    switch (o.type) {
+    case ObjType::Survive: o.time = float(180 + grow * 3), par = o.time; break;
+    case ObjType::Capture: o.time = 60.f, o.points = k == 5 ? 2 : 3, par = 300.f; break;
+    case ObjType::Escort: par = 240.f; break;
+    case ObjType::Boss: o.count = 2, par = 300.f; break;
+    case ObjType::Destroy: break;
+    }
+    out.objective = o;
+    if (o.type == ObjType::Destroy) return;
+    for (Mission& m : out.missions) {
+        m.grade2 = Progress::stage_score(int(par * 1.05f), 0, 0);
+        m.grade1 = Progress::stage_score(int(par * 1.6f), 0, 0);
+    }
+}
+
 bool GameData::load_stage(const std::string& file, StageData& out) const {
     pugi::xml_document doc;
     std::string err;
@@ -344,6 +372,7 @@ bool GameData::load_stage(const std::string& file, StageData& out) const {
         ms.grade2 = std::atoi(m.child_value("grade2"));
         out.missions.push_back(std::move(ms));
     }
+    apply_port_objective(file, out);
     return !out.map.empty();
 }
 

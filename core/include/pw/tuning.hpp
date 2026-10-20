@@ -24,6 +24,13 @@ inline float sell_gold() { return on() ? 30.f / 80.f : 1.f; }
 // Повторное прохождение даёт всю таблицу награды (листья и очки тоже) без скидки по сложности.
 inline bool full_repeat() { return on(); }
 
+// Цели миссий порта на этапах с номером от 20 (PW_NO_OBJECTIVES=1 — везде «снести святилище», как в оригинале).
+inline bool objectives() {
+    static const bool v = std::getenv("PW_NO_OBJECTIVES") == nullptr;
+    return on() && v;
+}
+inline int first_objective_stage() { return 20; }  // этапы 1..19 не трогаем: рекорды и звёзды в сейве считались по сносу базы
+
 inline int scale(bool leaf, int cost) {
     if (cost <= 0) return cost;
     return std::max(1, int(std::lround(float(cost) * (leaf ? leaf_price() : gold_price()))));

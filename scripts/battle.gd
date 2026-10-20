@@ -33,6 +33,7 @@ var items_info := {}
 var _popup_ok := Callable()
 var menu_pause := false  # пауза на время окна предметов/магазина
 var squad := preload("res://scripts/squad.gd").new()  # выделение и приказы войскам (RTS)
+var objective := preload("res://scripts/objective_hud.gd").new()  # цель миссии: полоса, точки, караван
 var bar: Control  # полоса скиллов и предметов, окно прокачки (scripts/battle_hud.gd)
 var ui_pause: UiView  # окно паузы (pause_ui): RESUME / RESTART / MAP
 var show_debug := false
@@ -174,6 +175,7 @@ func _process(delta: float) -> void:
 		game.step(minf(delta, 0.1))
 	_sync(delta)
 	_handle_events()
+	objective.update(delta)
 	if tutorial:
 		tutorial.update(delta)
 	_update_camera(delta)
@@ -771,6 +773,7 @@ func _setup_ui() -> void:
 	for it in game.get_items():
 		items_info[int(it.id)] = it
 	squad.setup(self)
+	objective.setup(self)
 	bar = preload("res://scripts/battle_hud.gd").new()
 	bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	hud.add_child(bar)
@@ -1122,6 +1125,12 @@ func _draw_minimap() -> void:
 		bars.draw_circle(org + Vector2(u.x, u.y) * k, r, col)
 		if squad.selected.has(u.id):
 			bars.draw_arc(org + Vector2(u.x, u.y) * k, r + 2.0 * s, 0, TAU, 12, Color(1, 1, 1), 1.0)
+	for m in objective.markers():
+		var mp: Vector2 = org + Vector2(m.x, m.y) * k
+		if m.ring > 0.0:
+			bars.draw_arc(mp, maxf(4.0, m.ring * k), 0, TAU, 16, m.color, 1.5)
+		else:
+			bars.draw_circle(mp, 3.5 * s, m.color)
 	# Кадр камеры: углы экрана на земле.
 	var vp := bars.size
 	var pts := PackedVector2Array()
@@ -1139,6 +1148,7 @@ func _draw_minimap() -> void:
 func _draw_bars() -> void:
 	_draw_minimap()
 	squad.draw(bars, ui_top.ui_scale())
+	objective.draw(bars, ui_top.ui_scale())
 	for u in game.get_units():
 		if int(u.max_hp) <= 0 or u.state == "end" or u.kind == "prop":
 			continue

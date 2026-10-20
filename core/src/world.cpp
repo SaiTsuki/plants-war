@@ -31,6 +31,7 @@ constexpr float kBossHealAt = 0.5f;     // Boss::AINormal: HP < 50 % — идт�
 constexpr float kBossBackAt = 0.15f;    // недавний урон > 15 % макс. HP — отступить
 constexpr float kBossBackTime = 2.f;    // Boss::SetAI(3): 2000 мс
 constexpr float kBossHealed = 0.8f;     // AIHealMove / режим 2: HP > 80 % — обратно в бой
+constexpr float kCaravanFear = 170.f;  // звери ближе — караван стоит
 constexpr float kBossHolyNear = 80.f;   // CheckClash со святилищем при лечении
 constexpr float kBossBackNear = 100.f;  // ... при отступлении
 constexpr float kBossDamageFade = 0.5f; // Boss::Update: урон -= урон * 0.0005 * мс
@@ -224,6 +225,9 @@ bool World::start(const StageSetup& setup) {
     hero_deaths_ = 0;
     boss_ = merc_ = -1;
     boss_exp_ = boss_kills_ = 0;
+    points_.clear();
+    obj_t_ = 0;
+    caravan_ = -1;
     boss_regen_t_ = kBossFirst;
     boss_skill_ = nullptr;
     boss_skill_t_ = kBossSkillFirst;
@@ -290,6 +294,8 @@ bool World::start(const StageSetup& setup) {
         auto [x, y] = create_pos(*get(player_holy_));
         if (Unit* h = spawn_mobile(Kind::Hero, Side::Player, *hd, setup.hero_level, x, y)) hero_ = h->id;
     }
+
+    setup_objective();
 
     if (setup_.unit_tray.empty()) {
         // По умолчанию открыты самые ранние союзники; набираем их по очереди, пока хватает PLANT POINTS
@@ -725,7 +731,7 @@ void World::order_hold() {
 int World::order_units(const std::vector<int>& ids, Cmd cmd, float x, float y, int target) {
     std::vector<Unit*> us;
     for (int id : ids)
-        if (Unit* u = get(id); u && u->kind == Kind::Npc && u->side == Side::Player && u->state != State::Dead && !u->removed)
+        if (Unit* u = get(id); u && u->kind == Kind::Npc && u->side == Side::Player && u->state != State::Dead && !u->removed && !u->caravan)
             us.push_back(u);
     if (us.empty()) return 0;
     Unit* foe = get(target);
@@ -794,13 +800,160 @@ void World::find_target(Unit& u) {
         float d = dist(u.x, u.y, t.x, t.y) - t.size * 0.5f;
         if (d <= radius && d < best_d) best_d = d, best = t.id;
     }
-    // Растение под приказом игрока (cmd != Auto) само на святилище не идёт.
-    if (best < 0 && ((u.kind == Kind::Npc && u.cmd == Cmd::Auto) || u.kind == Kind::Enemy || u.kind == Kind::Boss)) {
+    // Растение под приказом игрока (cmd != Auto) само на святилище не идёт; под целью миссии — идёт к её точке.
+    float gx = 0, gy = 0, gstop = 0;
+    const bool goal = best < 0 && !u.caravan && (u.kind == Kind::Npc || u.kind == Kind::Enemy) && objective_goal(u, gx, gy, gstop);
+    if (best < 0 && !goal && ((u.kind == Kind::Npc && u.cmd == Cmd::Auto) || u.kind == Kind::Enemy || u.kind == Kind::Boss)) {
         // Enemy/Npc::FindTarget: нет никого рядом — идти на вражеское святилище.
         // Наёмник (Mercenary::FindTarget) святилище не ищет — держится героя.
         best = u.side == Side::Player ? enemy_holy_ : player_holy_;
     }
     u.target = best;
+}
+
+void World::setup_objective() {
+    // Цель миссии: точки захвата между святилищами, караван и флаг, поправки по сложности.
+    Objective& o = stage_.objective;
+    const int d = std::clamp(setup_.difficulty, 0, 2);
+    if (o.type == ObjType::Survive) o.time += 30.f * float(d);
+    if (o.type == ObjType::Capture) o.time += 15.f * float(d);
+    if (o.type == ObjType::Boss) o.count += d;
+    const Unit* ph = get(player_holy_);
+    const Unit* eh = get(enemy_holy_);
+    if (!ph || !eh || o.type == ObjType::Destroy) return;
+    float dx = eh->x - ph->x, dy = eh->y - ph->y;
+    float len = std::max(1.f, std::hypot(dx, dy));
+    auto snap = [&](float x, float y) {
+        auto [cx, cy] = grid_.cell_of(x, y);
+        auto [fx, fy] = grid_.nearest_free(cx, cy);
+        return grid_.center_of(fx, fy);
+    };
+    if (o.type == ObjType::Capture) {
+        // Точки на линии между святилищами, прижатые к свободной клетке.
+        static const float k3[] = {0.3f, 0.5f, 0.7f}, k2[] = {0.4f, 0.6f};
+        for (int i = 0; i < o.points; ++i) {
+            float k = o.points == 2 ? k2[i] : k3[i];
+            auto [x, y] = snap(ph->x + dx * k, ph->y + dy * k);
+            points_.push_back({x, y, 110.f, -1});
+        }
+    } else if (o.type == ObjType::Escort) {
+        // Флаг — у святилища зверей со стороны игрока; караван выходит из своего святилища.
+        auto [fx, fy] = snap(eh->x - dx / len * (eh->size * 0.5f + 160.f), eh->y - dy / len * (eh->size * 0.5f + 160.f));
+        dest_x_ = fx, dest_y_ = fy;
+        auto [x, y] = create_pos(*ph);
+        if (Unit* c = spawn_mobile(Kind::Npc, Side::Player, *data_.unit("treeprotector"), stage_.start_level, x, y)) {
+            c->caravan = true;
+            c->max_hp = c->hp = c->max_hp * 8;  // свободный параметр: караван живучий, но не бессмертный
+            c->speed *= 0.5f;                   // и медленный: юниты на этих картах быстрые, а путь короткий
+            c->cmd = Cmd::Move;
+            c->has_order = true;
+            c->order_x = dest_x_, c->order_y = dest_y_;
+            caravan_ = c->id;
+        }
+    }
+}
+
+void World::update_objective(float dt) {
+    if (result_ != 0 || stage_.objective.type == ObjType::Destroy) return;
+    const Objective& o = stage_.objective;
+    const Unit* ph = get(player_holy_);
+    auto win = [&](float x, float y) {
+        result_ = 1;
+        push(Event::Win, -1, 0, x, y);
+    };
+    switch (o.type) {
+    case ObjType::Survive:
+        obj_t_ += dt;
+        if (obj_t_ >= o.time && ph) win(ph->x, ph->y);
+        break;
+    case ObjType::Boss:
+        if (boss_kills_ >= o.count && ph) win(ph->x, ph->y);
+        break;
+    case ObjType::Capture: {
+        // Точка — того, кто один в её круге; спорная и пустая остаются как были.
+        int mine = 0;
+        for (auto& p : points_) {
+            bool pl = false, en = false;
+            for (auto& u : units_) {
+                if (u.removed || u.state == State::Dead || u.max_hp <= 0 || dist(u.x, u.y, p.x, p.y) > p.r + u.size * 0.5f) continue;
+                if (u.side == Side::Player && (u.kind == Kind::Hero || u.kind == Kind::Npc || u.kind == Kind::Mercenary)) pl = true;
+                if (u.side == Side::Enemy && (u.kind == Kind::Enemy || u.kind == Kind::Boss)) en = true;
+            }
+            if (pl && !en) p.owner = 0;
+            else if (en && !pl) p.owner = 1;
+            mine += p.owner == 0;
+        }
+        // Большинство точек копит прогресс, иначе он тает вдвое медленнее.
+        if (mine * 2 > int(points_.size())) obj_t_ += dt;
+        else obj_t_ = std::max(0.f, obj_t_ - dt * 0.5f);
+        if (obj_t_ >= o.time && ph) win(ph->x, ph->y);
+        break;
+    }
+    case ObjType::Escort: {
+        const Unit* c = get(caravan_);
+        if (!c || c->state == State::Dead) {
+            result_ = -1;
+            push(Event::Lose, -1, 0, dest_x_, dest_y_);
+        } else if (dist(c->x, c->y, dest_x_, dest_y_) <= 70.f) {
+            win(dest_x_, dest_y_);
+        } else {
+            // Караван встаёт, когда рядом звери, и идёт дальше, когда их перебили (свободный параметр порта).
+            // Башня зверей — тоже опасность: караван ждёт на подходе, пока её не снесут.
+            bool danger = false;
+            for (auto& u : units_) {
+                if (u.removed || u.state == State::Dead || u.side != Side::Enemy) continue;
+                float d = dist(u.x, u.y, c->x, c->y);
+                if ((u.kind == Kind::Enemy || u.kind == Kind::Boss) && d < kCaravanFear) danger = true;
+            }
+            Unit* m = get(caravan_);
+            if (danger && m->cmd == Cmd::Move) m->cmd = Cmd::Hold, m->hold = true, m->stepping = false;  // стоит и отбивается
+            else if (!danger && m->cmd == Cmd::Hold) m->cmd = Cmd::Move, m->hold = false, m->repath_t = 0;
+        }
+        break;
+    }
+    case ObjType::Destroy:
+        break;
+    }
+}
+
+bool World::objective_goal(const Unit& u, float& x, float& y, float& stop) const {
+    const bool player = u.side == Side::Player;
+    switch (stage_.objective.type) {
+    case ObjType::Capture: {
+        // Игрок идёт к ближайшей чужой точке (все свои — стоит на ближайшей); звери — к ближайшей не своей.
+        const CapPoint* best = nullptr;
+        float best_d = 1e9f;
+        for (auto& p : points_) {
+            if (p.owner == (player ? 0 : 1)) continue;
+            float d = dist(u.x, u.y, p.x, p.y);
+            if (d < best_d) best_d = d, best = &p;
+        }
+        if (!best && player)
+            for (auto& p : points_)
+                if (float d = dist(u.x, u.y, p.x, p.y); d < best_d) best_d = d, best = &p;
+        if (!best) return false;  // звери владеют всеми точками — на святилище игрока
+        x = best->x, y = best->y, stop = best->r * 0.6f;
+        return true;
+    }
+    case ObjType::Escort: {
+        const Unit* c = unit(caravan_);
+        if (!c || c->state == State::Dead) return false;
+        x = c->x, y = c->y, stop = player ? 90.f : 30.f;  // свои конвоируют, звери нападают
+        return true;
+    }
+    case ObjType::Survive: {
+        if (!player) return false;
+        const Unit* ph = unit(player_holy_);
+        const Unit* eh = unit(enemy_holy_);
+        if (!ph || !eh) return false;
+        float dx = eh->x - ph->x, dy = eh->y - ph->y, l = std::max(1.f, std::hypot(dx, dy));
+        x = ph->x + dx / l * (ph->size * 0.5f + 120.f), y = ph->y + dy / l * (ph->size * 0.5f + 120.f);
+        stop = 90.f;
+        return true;
+    }
+    default:
+        return false;
+    }
 }
 
 std::pair<int, int> World::foot_cell(const Unit& u, float x, float y) const {
@@ -1060,7 +1213,8 @@ void World::undergo(Unit* attacker, Unit& t, int damage, const std::string& effe
     if (t.state == State::Dead || t.max_hp <= 0) return;
     // infinity_info: «последняя башня зверей неуязвима» — в бесконечном режиме святилище зверей не падает
     // (механизм оригинала не найден — свободный параметр: считаем «последней башней» само святилище).
-    if (setup_.infinity && t.kind == Kind::Holy && t.side == Side::Enemy) return;
+    // Цели Survive/Capture/Escort/Boss — тоже: святилище зверей не падает, иначе миссию решал бы рывок на базу.
+    if (holy_immortal() && t.kind == Kind::Holy && t.side == Side::Enemy) return;
     // Tower::UndergoAttack: своя башня под "Tower Reinforcement" получает половину урона (до брони).
     if (t.kind == Kind::Tower && t.side == Side::Player && item_t_.tower_up > 0) damage /= 2;
     int dmg = damage - t.armor;
@@ -1382,7 +1536,9 @@ void World::update_unit(Unit& u, float dt) {
     // Приказ игрока растению: Move идёт без боя, AttackMove — пока цели нет; пришёл или упёрся — стоит (Stand).
     if (u.kind == Kind::Npc && (u.cmd == Cmd::Move || (u.cmd == Cmd::AttackMove && !t))) {
         MoveResult r = move_towards(u, u.order_x, u.order_y, dt);
-        if (r == MoveResult::Arrived || r == MoveResult::Unreachable) {
+        // Караван не бросает путь, упершись в толпу: ждёт и пробует снова.
+        if (u.caravan && r == MoveResult::Unreachable) u.wait_t = 0, u.repath_t = 0;
+        else if (r == MoveResult::Arrived || r == MoveResult::Unreachable) {
             u.cmd = Cmd::Stand;
             u.has_order = false;
             u.state = State::Idle;
@@ -1422,6 +1578,14 @@ void World::update_unit(Unit& u, float dt) {
         }
         if (u.movable && !u.hold) {
             move_towards(u, t->x, t->y, dt);
+            return;
+        }
+    }
+    // Цель миссии: автономный юнит без цели идёт к её точке и стоит, дойдя (Capture, Escort, Survive).
+    if (!t && u.movable && !u.hold && !u.caravan && ((u.kind == Kind::Npc && u.cmd == Cmd::Auto) || u.kind == Kind::Enemy)) {
+        float gx, gy, stop;
+        if (objective_goal(u, gx, gy, stop) && dist(u.x, u.y, gx, gy) > stop) {
+            move_towards(u, gx, gy, dt);
             return;
         }
     }
@@ -1844,6 +2008,7 @@ void World::step(float dt) {
     update_projectiles(dt);
     update_beams(dt);
     holy_heal(dt);
+    update_objective(dt);
 
     if (hero_respawn_ > 0 && result_ == 0) {
         hero_respawn_ -= dt;
