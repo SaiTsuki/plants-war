@@ -29,6 +29,11 @@ inline bool objectives() {
     static const bool v = std::getenv("PW_NO_OBJECTIVES") == nullptr;
     return on() && v;
 }
+// Большие карты порта (core/src/mapgen.cpp) на тех же этапах (PW_NO_BIGMAPS=1 — карты оригинала).
+inline bool big_maps() {
+    static const bool v = std::getenv("PW_NO_BIGMAPS") == nullptr;
+    return on() && v;
+}
 inline int first_objective_stage() { return 20; }  // этапы 1..19 не трогаем: рекорды и звёзды в сейве считались по сносу базы
 
 inline int scale(bool leaf, int cost) {

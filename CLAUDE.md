@@ -47,6 +47,10 @@
   Survive / Capture / Destroy / Escort / Boss / Capture (этапы 1..19 — как в оригинале, их рекорды в сейве считались по сносу базы);
   логика — `World::setup_objective/update_objective/objective_goal`, HUD — `scripts/objective_hud.gd`. При любой цели, кроме Destroy, святилище
   зверей неуязвимо, а автономные растения и звери идут к точке цели, а не на святилище. `PW_NO_OBJECTIVES=1` — всюду «снести святилище».
+- Большие карты (свободный параметр порта) — `core/src/mapgen.cpp`: на этапах с 20-го карта в памяти по строке `gen:<layout>:<WxH>:<seed>:<biome>:<башни>`
+  (`GameData::load_map`), layout triple/river/ring/fork, биом по номеру этапа (лес/зима/пустыня); слой земли `MapData::ground` (0 трава, 1 дорога, 2 лес — непроходим),
+  площадки `MapData::spots` для Capture. Текстуру земли запекает `PWModels::build_ground` (`bake_ground`). `PW_NO_BIGMAPS=1` — карты оригинала.
+  Проверка: `./build/pw_tests data mapgen [каталог с .ppm]` (160 карт: связность по тому же `Grid`, детерминизм).
 - Приказы растениям (RTS, свободный параметр порта): `World::order_units`, `Cmd` в `world.hpp`; выделение, рамка и клавиши Q/E/X/C/B, F2–F5 — `scripts/squad.gd`;
   ПКМ — атака-движение, по зверю — фокус; миникарта принимает приказы и камеру.
 - Движение: юниты занимают клетки (`Grid::occupy`, область тайлы·2 детальных клеток); дальний путь — по

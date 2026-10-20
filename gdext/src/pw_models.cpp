@@ -12,6 +12,7 @@
 #include <godot_cpp/classes/mesh_instance3d.hpp>
 #include <godot_cpp/classes/standard_material3d.hpp>
 #include <godot_cpp/core/class_db.hpp>
+#include <godot_cpp/variant/packed_byte_array.hpp>
 #include <godot_cpp/variant/packed_int32_array.hpp>
 #include <godot_cpp/variant/packed_vector2_array.hpp>
 #include <godot_cpp/variant/packed_vector3_array.hpp>
@@ -349,16 +350,134 @@ Node3D* PWModels::instantiate(const String& instance) {
     return root;
 }
 
+// Земля карты порта (слой ground: 0 трава, 1 дорога, 2 лес): тайлы атласа без перехода между травой и землёй не стыкуются,
+// поэтому текстура запекается — трава и грунт смешиваются по сглаженной маске, лес затемняется.
+static Ref<ImageTexture> bake_ground(const std::string& atlas_path, const PackedByteArray& ground, int w, int h, int tw, int th) {
+    Ref<Image> atlas = Image::load_from_file(String::utf8(atlas_path.c_str()));
+    if (atlas.is_null() || atlas->is_empty()) return Ref<ImageTexture>();
+    atlas->convert(Image::FORMAT_RGBA8);
+    const int aw = atlas->get_width(), cols = std::max(1, aw / tw);
+    const PackedByteArray apx = atlas->get_data();
+    const uint8_t* ap = apx.ptr();
+    const int W = w * tw, H = h * th;
+    // Маски по тайлам, размытые дважды: dirt — дорога, wood — лес.
+    auto blur = [&](std::vector<float>& m) {
+        for (int pass = 0; pass < 2; ++pass) {
+            std::vector<float> o(m.size(), 0.f);
+            for (int y = 0; y < h; ++y)
+                for (int x = 0; x < w; ++x) {
+                    float s = 0;
+                    int n = 0;
+                    for (int dy = -1; dy <= 1; ++dy)
+                        for (int dx = -1; dx <= 1; ++dx) {
+                            int nx = std::clamp(x + dx, 0, w - 1), ny = std::clamp(y + dy, 0, h - 1);
+                            s += m[ny * w + nx];
+                            ++n;
+                        }
+                    o[y * w + x] = s / float(n);
+                }
+            m.swap(o);
+        }
+    };
+    std::vector<float> dirt(w * h, 0.f), wood(w * h, 0.f);
+    for (int i = 0; i < w * h; ++i) {
+        uint8_t g = ground[i];
+        dirt[i] = g == 1 ? 1.f : 0.f;
+        wood[i] = g == 2 ? 1.f : 0.f;
+    }
+    blur(dirt);
+    blur(wood);
+    auto sample = [&](const std::vector<float>& m, float fx, float fy) {
+        fx = std::clamp(fx - 0.5f, 0.f, float(w - 1));
+        fy = std::clamp(fy - 0.5f, 0.f, float(h - 1));
+        int x0 = int(fx), y0 = int(fy), x1 = std::min(x0 + 1, w - 1), y1 = std::min(y0 + 1, h - 1);
+        float tx = fx - float(x0), ty = fy - float(y0);
+        float a = m[y0 * w + x0] * (1 - tx) + m[y0 * w + x1] * tx, b = m[y1 * w + x0] * (1 - tx) + m[y1 * w + x1] * tx;
+        return a * (1 - ty) + b * ty;
+    };
+    auto smooth = [](float v, float lo, float hi) {
+        float t = std::clamp((v - lo) / (hi - lo), 0.f, 1.f);
+        return t * t * (3.f - 2.f * t);
+    };
+    static const int kGrass[4] = {0, 1, 7, 8}, kDirt[4] = {3, 4, 10, 11};  // чистые тайлы атласа (без рисунка)
+    PackedByteArray out;
+    out.resize(int64_t(W) * H * 3);
+    uint8_t* op = out.ptrw();
+    for (int y = 0; y < H; ++y)
+        for (int x = 0; x < W; ++x) {
+            int tx = x / tw, ty = y / th, px = x % tw, py = y % th;
+            unsigned hsh = unsigned(tx * 73856093u) ^ unsigned(ty * 19349663u);
+            auto atlas_px = [&](int id, int c) {
+                int ax = 2 + (id % cols) * tw + px, ay = 2 + (id / cols) * th + py;
+                return float(ap[(ay * aw + ax) * 4 + c]);
+            };
+            float d = smooth(sample(dirt, (float(x) + 0.5f) / float(tw), (float(y) + 0.5f) / float(th)), 0.3f, 0.7f);
+            float f = smooth(sample(wood, (float(x) + 0.5f) / float(tw), (float(y) + 0.5f) / float(th)), 0.25f, 0.75f);
+            int gi = kGrass[(hsh >> 3) & 3], di = kDirt[(hsh >> 5) & 3];
+            float c[3];
+            for (int k = 0; k < 3; ++k) {
+                float g = atlas_px(gi, k), r = atlas_px(di, k);
+                float v = g + (r - g) * d;
+                // Лес: темнее и зеленее.
+                static const float kTint[3] = {0.30f, 0.42f, 0.30f};
+                c[k] = v + (v * kTint[k] - v) * f;
+            }
+            uint8_t* o = op + (int64_t(y) * W + x) * 3;
+            for (int k = 0; k < 3; ++k) o[k] = uint8_t(std::clamp(c[k], 0.f, 255.f));
+        }
+    Ref<Image> img = Image::create_from_data(W, H, false, Image::FORMAT_RGB8, out);
+    img->generate_mipmaps();
+    return ImageTexture::create_from_image(img);
+}
+
 Node3D* PWModels::build_ground(const Dictionary& map) {
     int w = map.get("w", 0), h = map.get("h", 0);
     int tw = map.get("tile_w", 32), th = map.get("tile_h", 32);
     String src = map.get("tile_src", "tile.png");
     PackedInt32Array tiles = map.get("tiles", PackedInt32Array());
+    PackedByteArray ground = map.get("ground", PackedByteArray());
     Ref<Texture2D> tex = texture("Map/" + src);
     Node3D* root = memnew(Node3D);
     root->set_name("Ground");
     if (tex.is_null() || w <= 0 || h <= 0) return root;
+    bool baked_ok = false;
+    if (ground.size() == w * h) {
+        // Карта порта: одна запечённая текстура на всю землю.
+        Ref<ImageTexture> baked = bake_ground(root_ + "/Map/" + str(src), ground, w, h, tw, th);
+        if (baked.is_valid()) {
+            PackedVector3Array gv, gn;
+            PackedVector2Array gu;
+            Vector3 a(0, 0, 0), b(w, 0, 0), c(w, 0, h), d(0, 0, h);
+            Vector2 ua(0, 0), ub(1, 0), uc(1, 1), ud(0, 1);
+            for (auto [p, uv] : {std::pair{a, ua}, {b, ub}, {c, uc}, {a, ua}, {c, uc}, {d, ud}}) {
+                gv.push_back(p);
+                gn.push_back(Vector3(0, 1, 0));
+                gu.push_back(uv);
+            }
+            Array ga;
+            ga.resize(Mesh::ARRAY_MAX);
+            ga[Mesh::ARRAY_VERTEX] = gv;
+            ga[Mesh::ARRAY_NORMAL] = gn;
+            ga[Mesh::ARRAY_TEX_UV] = gu;
+            Ref<ArrayMesh> gm;
+            gm.instantiate();
+            gm->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, ga);
+            Ref<StandardMaterial3D> gmat;
+            gmat.instantiate();
+            gmat->set_texture(BaseMaterial3D::TEXTURE_ALBEDO, baked);
+            gmat->set_texture_filter(BaseMaterial3D::TEXTURE_FILTER_LINEAR_WITH_MIPMAPS);
+            gmat->set_cull_mode(BaseMaterial3D::CULL_DISABLED);
+            gmat->set_specular_mode(BaseMaterial3D::SPECULAR_DISABLED);
+            gm->surface_set_material(0, gmat);
+            MeshInstance3D* gi = memnew(MeshInstance3D);
+            gi->set_name("Tiles");
+            gi->set_mesh(gm);
+            root->add_child(gi);
+            baked_ok = true;  // обычная сетка тайлов ниже не нужна, края карты — те же
+        }
+    }
 
+    if (!baked_ok) {
     // TileMap::CreateTile: тайлы tw x th, отступ 2 px от края атласа, столбцов = ширина / tw.
     const float pad = 2.f, inset = 0.5f;
     const float iw = float(tex->get_width()), ih = float(tex->get_height());
@@ -398,6 +517,7 @@ Node3D* PWModels::build_ground(const Dictionary& map) {
     mi->set_name("Tiles");
     mi->set_mesh(mesh);
     root->add_child(mi);
+    }
 
     // Края карты: TileMap рисует три квада с Map/side.png (срез земли, к низу темнеет). Размеры квадов в
     // декомпиляте потеряны (float) — свободный параметр: камера смотрит наискосок и за краем видна пустота,

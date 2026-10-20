@@ -32,6 +32,7 @@ constexpr float kBossBackAt = 0.15f;    // недавний урон > 15 % ма
 constexpr float kBossBackTime = 2.f;    // Boss::SetAI(3): 2000 мс
 constexpr float kBossHealed = 0.8f;     // AIHealMove / режим 2: HP > 80 % — обратно в бой
 constexpr float kCaravanFear = 170.f;  // звери ближе — караван стоит
+constexpr float kCaravanTowerMargin = 50.f;  // башня достаёт до каравана с запасом — он ждёт
 constexpr float kBossHolyNear = 80.f;   // CheckClash со святилищем при лечении
 constexpr float kBossBackNear = 100.f;  // ... при отступлении
 constexpr float kBossDamageFade = 0.5f; // Boss::Update: урон -= урон * 0.0005 * мс
@@ -289,6 +290,11 @@ bool World::start(const StageSetup& setup) {
         error_ = "на карте нет святилищ";
         return false;
     }
+    // Карты порта: лес (слой земли 2) непроходим целиком, а деревья стоят только по краям дорог.
+    if (!map_.ground.empty())
+        for (int y = 0; y < map_.h; ++y)
+            for (int x = 0; x < map_.w; ++x)
+                if (map_.ground[y * map_.w + x] == 2) grid_.block_tiles(x, y, 1, 1);
 
     if (const UnitData* hd = data_.unit(setup.hero_unit_id)) {
         auto [x, y] = create_pos(*get(player_holy_));
@@ -829,12 +835,27 @@ void World::setup_objective() {
         return grid_.center_of(fx, fy);
     };
     if (o.type == ObjType::Capture) {
-        // Точки на линии между святилищами, прижатые к свободной клетке.
-        static const float k3[] = {0.3f, 0.5f, 0.7f}, k2[] = {0.4f, 0.6f};
-        for (int i = 0; i < o.points; ++i) {
-            float k = o.points == 2 ? k2[i] : k3[i];
-            auto [x, y] = snap(ph->x + dx * k, ph->y + dy * k);
-            points_.push_back({x, y, 110.f, -1});
+        if (!map_.spots.empty()) {
+            // Карта порта: площадки задаёт планировка; из них — самые разнесённые (две) или все.
+            std::vector<V2> sp;
+            for (auto [tx, ty] : map_.spots) sp.push_back({(tx + 0.5f) * map_.tile_w, (ty + 0.5f) * map_.tile_h});
+            if (o.points < int(sp.size())) {
+                size_t a = 0, b = 1;
+                float best = -1;
+                for (size_t i = 0; i < sp.size(); ++i)
+                    for (size_t j = i + 1; j < sp.size(); ++j)
+                        if (float d = dist(sp[i].x, sp[i].y, sp[j].x, sp[j].y); d > best) best = d, a = i, b = j;
+                sp = {sp[a], sp[b]};
+            }
+            for (auto& v : sp) points_.push_back({v.x, v.y, 110.f, -1});
+        } else {
+            // Точки на линии между святилищами, прижатые к свободной клетке.
+            static const float k3[] = {0.3f, 0.5f, 0.7f}, k2[] = {0.4f, 0.6f};
+            for (int i = 0; i < o.points; ++i) {
+                float k = o.points == 2 ? k2[i] : k3[i];
+                auto [x, y] = snap(ph->x + dx * k, ph->y + dy * k);
+                points_.push_back({x, y, 110.f, -1});
+            }
         }
     } else if (o.type == ObjType::Escort) {
         // Флаг — у святилища зверей со стороны игрока; караван выходит из своего святилища.
@@ -904,6 +925,7 @@ void World::update_objective(float dt) {
                 if (u.removed || u.state == State::Dead || u.side != Side::Enemy) continue;
                 float d = dist(u.x, u.y, c->x, c->y);
                 if ((u.kind == Kind::Enemy || u.kind == Kind::Boss) && d < kCaravanFear) danger = true;
+                if (u.kind == Kind::Tower && d < u.range + kCaravanTowerMargin) danger = true;
             }
             Unit* m = get(caravan_);
             if (danger && m->cmd == Cmd::Move) m->cmd = Cmd::Hold, m->hold = true, m->stepping = false;  // стоит и отбивается

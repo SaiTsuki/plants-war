@@ -282,6 +282,12 @@ Dictionary PWGame::get_map() const {
     PackedInt32Array tiles;
     for (int t : m.tiles) tiles.push_back(t);
     d["tiles"] = tiles;
+    if (!m.ground.empty()) {  // карта порта: слой земли для запечённой текстуры
+        PackedByteArray ground;
+        ground.resize(int64_t(m.ground.size()));
+        for (size_t i = 0; i < m.ground.size(); ++i) ground.set(int64_t(i), m.ground[i]);
+        d["ground"] = ground;
+    }
     return d;
 }
 

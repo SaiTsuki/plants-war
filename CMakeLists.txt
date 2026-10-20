@@ -15,6 +15,7 @@ add_library(pw_core STATIC
   core/src/ani.cpp
   core/src/data.cpp
   core/src/grid.cpp
+  core/src/mapgen.cpp
   core/src/model.cpp
   core/src/world.cpp
   core/src/bot.cpp

@@ -2,6 +2,7 @@
 // Имена полей совпадают с атрибутами XML оригинала (Data/*.xml после import_apk.py).
 #pragma once
 
+#include <cstdint>
 #include <map>
 #include <string>
 #include <vector>
@@ -109,6 +110,9 @@ struct MapData {
     int tile_w = 32, tile_h = 32;
     std::vector<int> tiles;  // w*h, построчно
     std::vector<MapObject> objects;
+    // Карты порта (core/src/mapgen.cpp): слой земли 0 трава, 1 дорога, 2 лес (непроходим); у карт оригинала пуст.
+    std::vector<uint8_t> ground;
+    std::vector<std::pair<int, int>> spots;  // тайлы-центры площадок для точек захвата, по порядку layout'а
 };
 
 struct Reward {

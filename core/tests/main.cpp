@@ -10,6 +10,8 @@
 #include "pw/ani.hpp"
 #include "pw/bot.hpp"
 #include "pw/data.hpp"
+#include "pw/grid.hpp"
+#include "pw/mapgen.hpp"
 #include "pw/model.hpp"
 #include "pw/progress.hpp"
 #include "pw/tuning.hpp"
@@ -330,9 +332,20 @@ static void objective_scenarios(const pw::GameData& data, pw::ResourceLibrary& r
         CHECK(a.world.caravan_id() >= 0);
         const pw::Unit* c = a.world.unit(a.world.caravan_id());
         CHECK(c && c->caravan && c->state != pw::State::Dead);
-        for (float t = 0; t < 200.f && a.world.result() == 0; t += dt) a.world.step(dt);
-        CHECK(a.world.result() == 1);
-        std::printf("objective escort: arrived at %.1f s\n", a.world.time());
+        // С башнями на пути караван ждёт на подходе (до них нужно дойти и снести); без башен идёт сам до флага.
+        int towers = 0;
+        for (auto& u : a.world.units())
+            if (u.kind == pw::Kind::Tower && u.side == pw::Side::Enemy) ++towers;
+        CHECK(towers >= 2);
+        for (float t = 0; t < 400.f && a.world.result() == 0; t += dt) a.world.step(dt);
+        float stalled_x = a.world.unit(a.world.caravan_id()) ? a.world.unit(a.world.caravan_id())->x : -1;
+        std::printf("objective escort: with towers result %d, caravan x %.0f\n", a.world.result(), stalled_x);
+        Arena a2(data, res, "stage_023");
+        for (auto& u : a2.world.units())
+            if (u.kind == pw::Kind::Tower && u.side == pw::Side::Enemy) a2.world.mutable_unit(u.id)->removed = true;
+        for (float t = 0; t < 400.f && a2.world.result() == 0; t += dt) a2.world.step(dt);
+        CHECK(a2.world.result() == 1);
+        std::printf("objective escort: arrived at %.1f s\n", a2.world.time());
         Arena b(data, res, "stage_023");
         pw::Unit* m = b.world.mutable_unit(b.world.caravan_id());
         m->hp = 1;
@@ -1134,6 +1147,88 @@ static int economy_audit(const pw::GameData& data, int stage) {
     return 0;
 }
 
+// Проверка генератора карт: все планировки и биомы, достижимость по тому же Grid, что у боя.
+//   ./build/pw_tests data mapgen [каталог для .ppm]
+static int mapgen_audit(const char* outdir) {
+    int bad = 0, total = 0;
+    size_t max_obj = 0;
+    for (const char* layout : {"triple", "river", "ring", "fork"})
+        for (unsigned seed = 1; seed <= 40; ++seed) {
+            pw::GenSpec g;
+            g.layout = layout;
+            g.w = 72 + int(seed * 7) % 16;
+            g.h = 52 + int(seed * 5) % 12;
+            g.seed = seed;
+            g.biome = int(seed % 3);
+            g.towers = 2 + int(seed % 5);
+            pw::MapData m, m2;
+            ++total;
+            if (!pw::generate_map(g, m) || !pw::generate_map(g, m2)) {
+                std::printf("FAIL gen %s\n", pw::gen_name(g).c_str());
+                ++bad;
+                continue;
+            }
+            CHECK(m.objects.size() == m2.objects.size() && m.ground == m2.ground);  // seed детерминирован
+            max_obj = std::max(max_obj, m.objects.size());
+            pw::Grid grid;
+            grid.init(m.w, m.h, m.tile_w);
+            for (auto& o : m.objects) {
+                int n = o.name.find("holy") != std::string::npos ? 3 : 2;
+                if (o.type == "rock" && (o.name == "rock3" || o.name == "rock4" || o.name == "mushroom3" || o.name == "leaf" ||
+                                         o.name == "w_rock3" || o.name == "w_leaf1" || o.name == "w_leaf2")) n = 1;
+                grid.block_tiles(o.tx, o.ty, n, n);
+            }
+            for (int y = 0; y < m.h; ++y)
+                for (int x = 0; x < m.w; ++x)
+                    if (m.ground[y * m.w + x] == 2) grid.block_tiles(x, y, 1, 1);
+            const pw::MapObject *ph = nullptr, *eh = nullptr;
+            for (auto& o : m.objects) {
+                if (o.type == "player_holy") ph = &o;
+                if (o.type == "enemy_holy") eh = &o;
+            }
+            CHECK(ph && eh);
+            if (!ph || !eh) continue;
+            auto cell = [&](float tx, float ty) { return grid.cell_of(tx * 32.f, ty * 32.f); };
+            auto path = grid.find_path(cell(float(ph->tx) + 1.5f, float(ph->ty) + 5.f), cell(float(eh->tx) + 1.5f, float(eh->ty) + 5.f));
+            auto last = path.empty() ? std::pair<int, int>{-1, -1} : path.back();
+            auto want = grid.nearest_free(cell(float(eh->tx) + 1.5f, float(eh->ty) + 5.f).first, cell(float(eh->tx) + 1.5f, float(eh->ty) + 5.f).second);
+            if (path.empty() || last != want) {
+                std::printf("FAIL path %s\n", pw::gen_name(g).c_str());
+                ++bad;
+            }
+            CHECK(m.spots.size() == 3);
+            if (outdir && seed <= 3) {
+                char fn[256];
+                std::snprintf(fn, sizeof fn, "%s/%s_%u.ppm", outdir, layout, seed);
+                if (FILE* f = std::fopen(fn, "wb")) {
+                    std::fprintf(f, "P6\n%d %d\n255\n", m.w * 8, m.h * 8);
+                    for (int y = 0; y < m.h * 8; ++y)
+                        for (int x = 0; x < m.w * 8; ++x) {
+                            int gx = x / 8, gy = y / 8;
+                            unsigned char col[3] = {40, 120, 40};
+                            uint8_t gr = m.ground[gy * m.w + gx];
+                            if (gr == 1) col[0] = 150, col[1] = 110, col[2] = 60;
+                            if (gr == 2) col[0] = 10, col[1] = 45, col[2] = 15;
+                            for (auto& o : m.objects) {
+                                int n = o.name.find("holy") != std::string::npos ? 3 : 2;
+                                if (gx >= o.tx && gx < o.tx + n && gy >= o.ty && gy < o.ty + n) {
+                                    col[0] = o.type == "tree" ? 20 : o.type == "rock" ? 130 : o.type == "player_holy" ? 80 : o.type == "player_tower" ? 80 : 230;
+                                    col[1] = o.type == "tree" ? 90 : o.type == "rock" ? 130 : o.type == "enemy_holy" || o.type == "enemy_tower" ? 40 : 230;
+                                    col[2] = o.type == "tree" ? 20 : o.type == "rock" ? 130 : o.type == "player_holy" || o.type == "player_tower" ? 255 : 40;
+                                }
+                            }
+                            for (auto& sp : m.spots)
+                                if (std::abs(gx - sp.first) <= 1 && std::abs(gy - sp.second) <= 1) col[0] = 255, col[1] = 255, col[2] = 0;
+                            std::fwrite(col, 1, 3, f);
+                        }
+                    std::fclose(f);
+                }
+            }
+        }
+    std::printf("mapgen: %d maps, %d bad, max %zu objects\n", total, bad, max_obj);
+    return bad ? 1 : 0;
+}
+
 int main(int argc, char** argv) {
     std::string root = argc > 1 ? argv[1] : "data";
     std::string stage = argc > 2 ? argv[2] : "stage_001";
@@ -1162,6 +1257,7 @@ int main(int argc, char** argv) {
     }
     CHECK(res.animation_length("leafy", "run") > 0.5f && res.animation_length("leafy", "run") < 0.6f);
 
+    if (stage == "mapgen") return mapgen_audit(argc > 3 ? argv[3] : nullptr);
     if (stage == "economy") return economy_audit(data, argc > 3 ? std::atoi(argv[3]) : 10);
     ani_scenarios(root, data);
     weapon_scenarios(data, res);

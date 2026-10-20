@@ -472,7 +472,8 @@ func _update_camera(delta: float) -> void:
 		pan = _edge_pan()
 	if pan != Vector2.ZERO:
 		follow_hero = false
-		cam_focus += pan * 400.0 * delta
+		cam_focus += pan * 400.0 * maxf(1.0, sqrt(_map_wh.x * _map_wh.y / (32.0 * 32.0) / 900.0)) * delta
+	cam_focus = cam_focus.clamp(Vector2.ZERO, _map_wh)  # камера не уходит за карту (на больших картах пан свободный)
 	var focus := _to3d(cam_focus.x, cam_focus.y)
 	camera.position = focus + Vector3(0, CAM_UP, CAM_BACK) / zoom / TILE
 	if shake_t > 0.0:
@@ -1039,7 +1040,8 @@ func _minimap_geom() -> Dictionary:
 	if not minimap_on or ui_top == null or _map_wh == Vector2.ZERO:
 		return {}
 	var s := ui_top.ui_scale()
-	var box := 170.0 * s
+	# Миникарта растёт с картой: арены оригинала (≈900 тайлов) — 170 px, большие карты порта — до 1.6 раза крупнее.
+	var box := 170.0 * s * clampf(sqrt(_map_wh.x * _map_wh.y / (32.0 * 32.0) / 900.0), 1.0, 1.6)
 	var k := minf(box / _map_wh.x, box / _map_wh.y)
 	var sz := _map_wh * k
 	var org := Vector2((bars.size.x - sz.x) * 0.5, 62.0 * s)

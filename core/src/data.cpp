@@ -1,4 +1,5 @@
 #include "pw/data.hpp"
+#include "pw/mapgen.hpp"
 #include "pw/progress.hpp"
 #include "pw/tuning.hpp"
 
@@ -328,6 +329,18 @@ std::string GameData::text(const std::string& id, const std::string& lang) const
 static void apply_port_objective(const std::string& file, StageData& out) {
     int n = 0;
     if (std::sscanf(file.c_str(), "stage_%d", &n) != 1 || n < tune::first_objective_stage()) return;
+    if (tune::big_maps()) {
+        // Карта порта: планировка по кругу, биом по номеру этапа (1–30 лес, 31–60 зима, 61+ пустыня), размер плавает.
+        static const char* const kLayouts[] = {"triple", "river", "ring", "fork"};
+        GenSpec g;
+        g.layout = kLayouts[(n - tune::first_objective_stage()) % 4];
+        g.w = 72 + (n * 7) % 16;
+        g.h = 52 + (n * 5) % 12;
+        g.seed = unsigned(n);
+        g.biome = n <= 30 ? 0 : n <= 60 ? 1 : 2;
+        g.towers = 2 + std::min((n - tune::first_objective_stage()) / 10, 4);
+        out.map = gen_name(g);
+    }
     if (!tune::objectives()) return;
     static const ObjType kCycle[] = {ObjType::Survive, ObjType::Capture, ObjType::Destroy,
                                      ObjType::Escort,  ObjType::Boss,    ObjType::Capture};
@@ -377,6 +390,7 @@ bool GameData::load_stage(const std::string& file, StageData& out) const {
 }
 
 bool GameData::load_map(const std::string& file, MapData& out) const {
+    if (GenSpec spec; parse_gen_spec(file, spec)) return generate_map(spec, out);  // карта порта, в памяти
     pugi::xml_document doc;
     std::string err;
     if (!open(doc, root_ + "/Map/" + file, err)) return false;
