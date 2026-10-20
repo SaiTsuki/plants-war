@@ -122,6 +122,10 @@ func _ready() -> void:
 	var hero := _hero()
 	if hero:
 		cam_focus = Vector2(hero.x, hero.y)
+	if args.has("look"):  # --look=x,y: камера на точку карты (для снимков базы)
+		var xy := str(args.look).split(",")
+		cam_focus = Vector2(float(xy[0]), float(xy[1]))
+		follow_hero = false
 	_sync(0.0)
 	# --open=inventory|shop|upgrade|pause: окно сразу (снимки для проверки).
 	match str(args.get("open", "")):

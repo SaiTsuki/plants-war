@@ -283,6 +283,7 @@ private:
     void update_boss_regen(float dt);
     void give_boss_exp(const Unit& dead);
     bool in_reach(const Unit& u, const Unit& t) const;
+    std::pair<float, float> approach_point(const Unit& u, float tx, float ty, float stop) const;
     MoveResult move_towards(Unit& u, float gx, float gy, float dt);
     std::pair<int, int> foot_cell(const Unit& u, float x, float y) const;  // Unit::CalcDetailPos
     void anchor(Unit& u);    // Unit::SetDetailMap на текущем месте

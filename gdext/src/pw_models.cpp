@@ -245,6 +245,7 @@ Ref<Material> PWModels::material(const pw::Material& m) {
     mat->set_texture_filter(BaseMaterial3D::TEXTURE_FILTER_LINEAR_WITH_MIPMAPS);
     mat->set_shading_mode(BaseMaterial3D::SHADING_MODE_PER_VERTEX);
     mat->set_specular_mode(BaseMaterial3D::SPECULAR_DISABLED);
+    mat->set_cull_mode(BaseMaterial3D::CULL_DISABLED);  // у части моделей (база) обход граней обратный
     materials_[key] = mat;
     return mat;
 }
