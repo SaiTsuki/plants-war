@@ -385,6 +385,91 @@ static void objective_scenarios(const pw::GameData& data, pw::ResourceLibrary& r
     }
 }
 
+static void role_scenarios(const pw::GameData& data, pw::ResourceLibrary& res) {
+    if (!pw::tune::roles()) return;  // PW_NO_ROLES / PW_NO_TUNING: звери как в оригинале
+    const float dt = 1.f / 30.f;
+    {  // ярость тяжёлых: при HP < 35 % быстрее и чаще бьют, один раз
+        Arena a(data, res);
+        int id = a.world.spawn("lion", pw::Side::Enemy, 1, a.cx, a.cy);
+        pw::Unit* u = a.world.mutable_unit(id);
+        u->movable = false;
+        CHECK(u->role & 4);
+        float speed0 = u->speed, delay0 = u->delay;
+        a.run(1.f);
+        CHECK(!a.world.unit(id)->enraged);
+        a.world.mutable_unit(id)->hp = a.world.unit(id)->max_hp * 30 / 100;
+        a.run(0.5f);
+        u = a.world.mutable_unit(id);
+        CHECK(u->enraged && u->speed > speed0 * 1.2f && u->delay < delay0 * 0.8f);
+        std::printf("role rage: speed %.0f -> %.0f, delay %.2f -> %.2f\n", speed0, u->speed, delay0, u->delay);
+    }
+    {  // стая: +12 % атаки за сородича рядом
+        Arena a(data, res);
+        int ids[3];
+        for (int i = 0; i < 3; ++i) {
+            ids[i] = a.world.spawn("dog", pw::Side::Enemy, 1, a.cx + i * 40, a.cy);
+            a.world.mutable_unit(ids[i])->movable = false;
+        }
+        a.run(1.f);
+        const pw::Unit* u = a.world.unit(ids[1]);
+        CHECK(u->power == u->base.power + u->base.power * 24 / 100);  // двое сородичей рядом: +24 %
+        int alone = a.world.spawn("dog", pw::Side::Enemy, 1, a.cx + 600, a.cy);
+        a.world.mutable_unit(alone)->movable = false;
+        a.run(1.f);
+        CHECK(a.world.unit(alone)->power == a.world.unit(alone)->base.power);
+    }
+    {  // фланг: быстрый зверь выбирает слабого и стрелка, а не ближайшего
+        Arena a(data, res);
+        int cat = a.world.spawn("cat", pw::Side::Enemy, 1, a.cx, a.cy);
+        a.world.mutable_unit(cat)->movable = false;
+        int tank = a.world.spawn("treeprotector", pw::Side::Player, 1, a.cx + 80, a.cy);
+        int weak = a.world.spawn("treeprotector", pw::Side::Player, 1, a.cx - 120, a.cy);
+        for (int id : {tank, weak}) a.world.mutable_unit(id)->movable = a.world.mutable_unit(id)->attackable = false;
+        a.world.mutable_unit(weak)->hp = a.world.unit(weak)->max_hp / 5;
+        a.run(1.f);
+        CHECK(a.world.unit(cat)->target == weak);
+    }
+    {  // кайт: стрелок отходит от подошедшего вплотную, пока перезаряжается
+        Arena a(data, res);
+        int eagle = a.world.spawn("eagle", pw::Side::Enemy, 1, a.cx, a.cy);
+        int mob = a.world.spawn("treeprotector", pw::Side::Player, 1, a.cx + 40, a.cy);
+        a.world.mutable_unit(mob)->movable = false;
+        a.world.mutable_unit(mob)->hp = a.world.mutable_unit(mob)->max_hp = 100000;
+        a.world.mutable_unit(eagle)->attack_cd = 1.2f;
+        float d0 = std::hypot(a.world.unit(eagle)->x - a.world.unit(mob)->x, a.world.unit(eagle)->y - a.world.unit(mob)->y);
+        a.run(1.f);
+        float d1 = std::hypot(a.world.unit(eagle)->x - a.world.unit(mob)->x, a.world.unit(eagle)->y - a.world.unit(mob)->y);
+        CHECK(d1 > d0 + 25.f);
+        std::printf("role kite: gap %.0f -> %.0f\n", d0, d1);
+    }
+    {  // герой у святилища зверей: звери вдалеке стягиваются к нему
+        Arena a(data, res);
+        const pw::Unit* eh = nullptr;
+        for (auto& u : a.world.units())
+            if (u.kind == pw::Kind::Holy && u.side == pw::Side::Enemy) eh = &u;
+        CHECK(eh);
+        if (eh) {
+            pw::Unit* h = a.world.mutable_unit(a.world.hero_id());
+            h->x = eh->x - 150.f, h->y = eh->y;
+            int bear = a.world.spawn("bear", pw::Side::Enemy, 1, eh->x - 150.f, eh->y + 900.f);
+            a.world.mutable_unit(bear)->movable = false;
+            a.run(1.f);
+            CHECK(a.world.unit(bear)->target == a.world.hero_id());
+        }
+    }
+    {  // большие карты: часть волны идёт на святилище через площадку, часть напрямик
+        Arena a(data, res, "stage_020");
+        int via = 0, direct = 0;
+        for (int i = 0; i < 60; ++i) {
+            int id = a.world.spawn("babybear", pw::Side::Enemy, 1, a.cx, a.cy);
+            (a.world.unit(id)->waypoint >= 0 ? via : direct)++;
+        }
+        CHECK(via > 20 && direct > 5);
+        std::printf("role waypoints: %d via spots, %d direct\n", via, direct);
+    }
+    (void)dt;
+}
+
 static const pw::Unit* holy_of(const pw::World& w, pw::Side side) {
     for (auto& u : w.units())
         if (u.kind == pw::Kind::Holy && u.side == side) return &u;
@@ -1264,6 +1349,7 @@ int main(int argc, char** argv) {
     boss_scenarios(data, res);
     command_scenarios(data, res);
     objective_scenarios(data, res);
+    role_scenarios(data, res);
     skill_scenarios(data, res);
     {  // арифметика прогресса — на ценах оригинала (тюнинг выключен на время загрузки и прогона)
         const bool was = pw::tune::on();

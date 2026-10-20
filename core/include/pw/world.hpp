@@ -98,6 +98,11 @@ struct Unit {
     bool hold = false;           // кнопка HOLD (Hero::SetCommand(5)): стоит на месте, бьёт только в досягаемости
     bool forced_target = false;  // герой атакует указанную цель, а не ближайшую
     bool caravan = false;        // караван миссии Escort: идёт сам, игрок им не командует
+    // Повадки зверя (core/src/world.cpp, enemy_roles): биты Role*, ярость, путь через площадку карты, отступление стрелка.
+    uint8_t role = 0;
+    bool enraged = false;
+    int waypoint = -1;           // индекс площадки map_.spots, через которую идёт зверь; -1 — напрямик
+    float kite_t = 0;
     Cmd cmd = Cmd::Auto;         // приказ игрока своему растению (Kind::Npc); Auto — автономия оригинала
 
     std::vector<std::pair<float, float>> path;  // дальний путь (AStar +0x138): точки по препятствиям карты
@@ -312,6 +317,8 @@ private:
     // Куда идёт автономное растение/зверь вместо святилища (Capture, Escort, Survive); false — как в оригинале.
     bool objective_goal(const Unit& u, float& x, float& y, float& stop) const;
     bool holy_immortal() const { return setup_.infinity || stage_.objective.type != ObjType::Destroy; }
+    bool waypoint_goal(Unit& u, float& x, float& y, float& stop);
+    void update_roles(Unit& u);
     bool rally_set_ = false;
     float rally_x_ = 0, rally_y_ = 0;
     std::pair<float, float> approach_point(const Unit& u, float tx, float ty, float stop) const;

@@ -1,4 +1,5 @@
 #include "pw/world.hpp"
+#include "pw/tuning.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -31,6 +32,29 @@ constexpr float kBossHealAt = 0.5f;     // Boss::AINormal: HP < 50 % — идт�
 constexpr float kBossBackAt = 0.15f;    // недавний урон > 15 % макс. HP — отступить
 constexpr float kBossBackTime = 2.f;    // Boss::SetAI(3): 2000 мс
 constexpr float kBossHealed = 0.8f;     // AIHealMove / режим 2: HP > 80 % — обратно в бой
+// Повадки зверей (свободный параметр порта, tune::roles): без новых зверей — те же существа с ролями.
+enum Role : uint8_t { RoleFlank = 1, RoleKite = 2, RoleRage = 4, RolePack = 8, RoleHunt = 16 };
+constexpr float kRageHp = 0.35f, kRageSpeed = 25.f, kRageDelay = -30.f, kRageTime = 10.f;  // ярость: скорость +25 %, задержка −30 %
+constexpr float kPackRadius = 150.f, kPackPower = 12.f;  // стая: +12 % атаки за каждого сородича рядом (до трёх)
+constexpr float kFlankScan = 1.3f, kHuntScan = 1.3f;     // фланговые и охотники видят дальше
+constexpr float kKiteFrac = 0.4f, kKiteTime = 0.5f, kKiteCool = 3.0f, kKiteStep = 70.f;
+constexpr float kDefendHeroR = 550.f, kDefendReach = 1400.f;  // герой у святилища зверей — звери в радиусе стягиваются к нему
+
+uint8_t enemy_roles(const UnitData& d) {
+    const bool melee = d.range <= 40, ranged = d.range >= 110;
+    uint8_t r = 0;
+    if (melee && d.speed >= 90) r |= RoleFlank;     // быстрые зубастые бьют слабых и стрелков
+    if (ranged && d.armor < 8) r |= RoleKite;       // стрелки отходят, пока перезаряжаются
+    if (melee && d.hp >= 250) r |= RoleRage;        // тяжёлые звери звереют при малом HP
+    static const char* const kPack[] = {"dog", "madwolf", "mouse", "whitemouse", "boar", "bigboar", "chipmunk", "cat"};
+    static const char* const kHunt[] = {"raven", "tiger", "dog", "smartmonkey"};
+    for (const char* n : kPack)
+        if (d.name == n) r |= RolePack;
+    for (const char* n : kHunt)
+        if (d.name == n) r |= RoleHunt;
+    return r;
+}
+
 constexpr float kCaravanFear = 170.f;  // звери ближе — караван стоит
 constexpr float kCaravanTowerMargin = 50.f;  // башня достаёт до каравана с запасом — он ждёт
 constexpr float kBossHolyNear = 80.f;   // CheckClash со святилищем при лечении
@@ -210,6 +234,7 @@ void World::setup_from_tower(Unit& u, const TowerData& t) {
 }
 
 bool World::start(const StageSetup& setup) {
+    if (const char* sd = std::getenv("PW_SEED")) rng_.seed(unsigned(std::atoi(sd)));  // проверки баланса: разброс по seed
     setup_ = setup;
     units_.clear();
     projectiles_.clear();
@@ -361,6 +386,14 @@ Unit* World::spawn_mobile(Kind kind, Side side, const UnitData& d, int level, fl
     u.end_len = res_.animation_length(u.models.front(), "end");
     if (u.attack_len <= 0) u.attack_len = 0.4f;
     u.scan_t = std::uniform_real_distribution<float>(0, kScanPeriod)(rng_);
+    if (kind == Kind::Enemy && tune::roles()) {
+        u.role = enemy_roles(d);
+        // Большие карты: часть волны идёт на святилище не напрямик, а через площадку — волны расходятся по дорогам.
+        if (!map_.spots.empty()) {
+            int k = int(rng_() % (map_.spots.size() + 1));
+            u.waypoint = k < int(map_.spots.size()) ? k : -1;
+        }
+    }
     return &u;
 }
 
@@ -799,22 +832,68 @@ void World::find_target(Unit& u) {
     }
     float radius = u.kind == Kind::Tower ? u.range + u.size : kScanRadius;
     if (u.kind == Kind::Mercenary) radius *= kMercScanMul;
+    const bool smart = u.kind == Kind::Enemy && u.role != 0 && tune::roles();
+    if (smart && (u.role & RoleFlank)) radius *= kFlankScan;
+    if (smart && (u.role & RoleHunt)) radius *= kHuntScan;
     int best = -1;
     float best_d = 1e9f;
     for (auto& t : units_) {
         if (t.removed || t.state == State::Dead || !is_enemy_of(u.side, t.side) || t.max_hp <= 0) continue;
         float d = dist(u.x, u.y, t.x, t.y) - t.size * 0.5f;
-        if (d <= radius && d < best_d) best_d = d, best = t.id;
+        if (d > radius) continue;
+        float score = d;
+        if (smart) {
+            // Флангеры выбирают слабых (по доле HP) и стрелков; охотники — героя.
+            if (u.role & RoleFlank) {
+                score *= 0.6f + 0.8f * float(t.hp) / float(std::max(1, t.max_hp));
+                if (t.range >= 110.f) score *= 0.6f;
+            }
+            if ((u.role & RoleHunt) && t.kind == Kind::Hero) score *= 0.4f;
+        }
+        if (score < best_d) best_d = score, best = t.id;
+    }
+    // Герой у святилища зверей: звери в радиусе стягиваются к нему (рывок на базу в одиночку наказуем).
+    if (best < 0 && u.kind == Kind::Enemy && tune::roles()) {
+        const Unit* hero = unit(hero_);
+        const Unit* eh = unit(enemy_holy_);
+        if (hero && hero->state != State::Dead && eh && dist(hero->x, hero->y, eh->x, eh->y) < kDefendHeroR &&
+            dist(u.x, u.y, hero->x, hero->y) < kDefendReach)
+            best = hero_;
     }
     // Растение под приказом игрока (cmd != Auto) само на святилище не идёт; под целью миссии — идёт к её точке.
     float gx = 0, gy = 0, gstop = 0;
-    const bool goal = best < 0 && !u.caravan && (u.kind == Kind::Npc || u.kind == Kind::Enemy) && objective_goal(u, gx, gy, gstop);
+    const bool goal = best < 0 && !u.caravan && (u.kind == Kind::Npc || u.kind == Kind::Enemy) &&
+                      (objective_goal(u, gx, gy, gstop) || (u.kind == Kind::Enemy && waypoint_goal(u, gx, gy, gstop)));
     if (best < 0 && !goal && ((u.kind == Kind::Npc && u.cmd == Cmd::Auto) || u.kind == Kind::Enemy || u.kind == Kind::Boss)) {
         // Enemy/Npc::FindTarget: нет никого рядом — идти на вражеское святилище.
         // Наёмник (Mercenary::FindTarget) святилище не ищет — держится героя.
         best = u.side == Side::Player ? enemy_holy_ : player_holy_;
     }
     u.target = best;
+}
+
+bool World::waypoint_goal(Unit& u, float& x, float& y, float& stop) {
+    if (u.waypoint < 0 || u.waypoint >= int(map_.spots.size())) return false;
+    auto [tx, ty] = map_.spots[u.waypoint];
+    x = (float(tx) + 0.5f) * float(map_.tile_w), y = (float(ty) + 0.5f) * float(map_.tile_h);
+    stop = 110.f;
+    if (dist(u.x, u.y, x, y) < stop) {
+        u.waypoint = -1;  // дошёл — дальше на святилище игрока
+        return false;
+    }
+    return true;
+}
+
+void World::update_roles(Unit& u) {
+    // Стая: +12 % атаки за каждого сородича рядом (до трёх), пересчёт на каждом скане.
+    if (u.role & RolePack) {
+        int n = 0;
+        for (auto& o : units_)
+            if (&o != &u && !o.removed && o.state != State::Dead && o.kind == Kind::Enemy && (o.role & RolePack) &&
+                dist(o.x, o.y, u.x, u.y) < kPackRadius)
+                ++n;
+        if (n > 0) add_buff(u, Attr::Power, int(kPackPower) * std::min(n, 3), kScanPeriod * 2.f, 0);
+    }
 }
 
 void World::setup_objective() {
@@ -1507,6 +1586,12 @@ void World::update_unit(Unit& u, float dt) {
 
     u.attack_cd -= dt;
     u.scan_t -= dt;
+    // Ярость тяжёлых зверей: при малом HP бегут и бьют быстрее (один раз за жизнь).
+    if ((u.role & RoleRage) && !u.enraged && u.hp < int(kRageHp * float(u.max_hp))) {
+        u.enraged = true;
+        add_buff(u, Attr::SpeedPer, int(kRageSpeed), kRageTime, effect_id("berserker"));
+        add_buff(u, Attr::DelayPer, int(kRageDelay), kRageTime, 0);
+    }
     if (u.scan_t <= 0) {
         u.scan_t += kScanPeriod;
         // Сканируют все, кроме героя с приказом, босса на пути к святилищу и наёмника, догоняющего героя.
@@ -1515,6 +1600,7 @@ void World::update_unit(Unit& u, float dt) {
                        (u.kind == Kind::Mercenary && u.merc_ai == MercAi::Follow) ||
                        (u.kind == Kind::Npc && u.cmd == Cmd::Move);
         if (!walking) find_target(u);
+        if (u.role && tune::roles()) update_roles(u);
     }
     Unit* t = get(u.target);
     if (t && (t->state == State::Dead || t->removed)) {
@@ -1583,6 +1669,26 @@ void World::update_unit(Unit& u, float dt) {
         u.x = u.step_x, u.y = u.step_y;
         u.stepping = false;
     }
+    // Стрелки зверей отходят от того, кто подошёл вплотную, пока перезаряжаются (кайт); потом снова стреляют.
+    if ((u.role & RoleKite) && u.movable && tune::roles()) {
+        if (u.kite_t < 0) u.kite_t = std::min(0.f, u.kite_t + dt);
+        bool retreat = u.kite_t > 0;
+        if (t && !retreat && u.kite_t == 0 && u.attack_cd > 0.2f && t->kind != Kind::Holy && t->kind != Kind::Tower &&
+            t->range <= 70.f && dist(u.x, u.y, t->x, t->y) < kKiteFrac * u.range + (u.size + t->size) * 0.5f) {
+            u.kite_t = kKiteTime;
+            retreat = true;
+        }
+        if (retreat && t) {
+            u.kite_t -= dt;
+            if (u.kite_t <= 0) u.kite_t = -kKiteCool;
+            float dx = u.x - t->x, dy = u.y - t->y, l = std::max(1.f, std::hypot(dx, dy));
+            auto [cx, cy] = grid_.cell_of(u.x + dx / l * kKiteStep, u.y + dy / l * kKiteStep);
+            auto [fx, fy] = grid_.nearest_free(cx, cy);
+            auto [rx, ry] = grid_.center_of(fx, fy);
+            move_towards(u, rx, ry, dt);
+            return;
+        }
+    }
     if (t) {
         if (in_reach(u, *t)) {
             u.dir = std::atan2(t->y - u.y, t->x - u.x);
@@ -1606,7 +1712,8 @@ void World::update_unit(Unit& u, float dt) {
     // Цель миссии: автономный юнит без цели идёт к её точке и стоит, дойдя (Capture, Escort, Survive).
     if (!t && u.movable && !u.hold && !u.caravan && ((u.kind == Kind::Npc && u.cmd == Cmd::Auto) || u.kind == Kind::Enemy)) {
         float gx, gy, stop;
-        if (objective_goal(u, gx, gy, stop) && dist(u.x, u.y, gx, gy) > stop) {
+        if ((objective_goal(u, gx, gy, stop) || (u.kind == Kind::Enemy && tune::roles() && waypoint_goal(u, gx, gy, stop))) &&
+            dist(u.x, u.y, gx, gy) > stop) {
             move_towards(u, gx, gy, dt);
             return;
         }

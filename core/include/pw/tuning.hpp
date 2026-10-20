@@ -34,6 +34,12 @@ inline bool big_maps() {
     static const bool v = std::getenv("PW_NO_BIGMAPS") == nullptr;
     return on() && v;
 }
+// Роли зверей (свободный параметр порта): те же существа, но с повадками — фланг, кайт, ярость, стая, охота на героя.
+// PW_NO_ROLES=1 — звери как в оригинале (идут на святилище и бьют ближайшего).
+inline bool roles() {
+    static const bool v = std::getenv("PW_NO_ROLES") == nullptr;
+    return on() && v;
+}
 inline int first_objective_stage() { return 20; }  // этапы 1..19 не трогаем: рекорды и звёзды в сейве считались по сносу базы
 
 inline int scale(bool leaf, int cost) {
